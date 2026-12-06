@@ -34,3 +34,13 @@ PERFORMANCE:
 - {{character}} should match the body motion, timing and facial expressions of {{source}}.
 {{/performances}}
 {{/hasPerformances}}
+{{#hasFrames}}
+
+FRAMES:
+{{#startFrame}}
+- The shot must begin exactly on the provided first frame image.
+{{/startFrame}}
+{{#endFrame}}
+- The shot must end exactly on the provided last frame image.
+{{/endFrame}}
+{{/hasFrames}}

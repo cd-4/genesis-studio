@@ -169,6 +169,72 @@ private slots:
         QVERIFY(info.ok && info.hasAudio && info.duration > 1.5);
     }
 
+    void cutExtendFramesUndo()
+    {
+        if (!MediaService::available())
+            QSKIP("ffmpeg not installed");
+        const QString scene = QStringLiteral("opening");
+        auto ids = [&] {
+            QStringList out;
+            for (const auto &c : m_app->sceneClips(scene))
+                out << c.toMap().value(QStringLiteral("take")).toString() + QLatin1Char('@') + QString::number(c.toMap().value(QStringLiteral("in")).toDouble(), 'f', 1);
+            return out;
+        };
+        QCOMPARE(m_app->sceneClips(scene).size(), 1); // implicit: the selected take
+
+        // Build a cut: add a take, split it, reorder, trim.
+        QVERIFY(!m_app->addClip(scene, QStringLiteral("take-001")).isEmpty());
+        QCOMPARE(m_app->sceneClips(scene).size(), 2);
+        const QString second = m_app->sceneClips(scene)[1].toMap().value(QStringLiteral("id")).toString();
+        m_app->splitClip(scene, second, 1.0);
+        QCOMPARE(ids(), (QStringList{QStringLiteral("take-002@0.0"), QStringLiteral("take-001@0.0"), QStringLiteral("take-001@1.0")}));
+        const QString last = m_app->sceneClips(scene)[2].toMap().value(QStringLiteral("id")).toString();
+        m_app->moveClip(scene, last, 0);
+        QCOMPARE(ids().first(), QStringLiteral("take-001@1.0"));
+        m_app->trimClip(scene, last, 1.2, 1.8);
+        QCOMPARE(m_app->sceneClips(scene).first().toMap().value(QStringLiteral("length")).toDouble(), 0.6);
+        m_app->project()->endStep();
+
+        // Undo/redo walk through those steps.
+        QVERIFY(m_app->canUndo());
+        m_app->undo(); // trim
+        QCOMPARE(ids().first(), QStringLiteral("take-001@1.0"));
+        QVERIFY(m_app->sceneClips(scene).first().toMap().value(QStringLiteral("length")).toDouble() > 0.6);
+        m_app->undo(); // move
+        QCOMPARE(ids().first(), QStringLiteral("take-002@0.0"));
+        m_app->undo(); // split
+        QCOMPARE(m_app->sceneClips(scene).size(), 2);
+        m_app->redo();
+        QCOMPARE(m_app->sceneClips(scene).size(), 3);
+
+        // Extend: the continuation lands right after the extended clip.
+        QCOMPARE(waitJob(m_app->extendTake(scene, QStringLiteral("take-001"), QStringLiteral("He walks out."), 2)), Job::Status::Succeeded);
+        QCoreApplication::processEvents();
+        const auto clips = ids();
+        QCOMPARE(clips.size(), 4);
+        QCOMPARE(clips.at(3).section(QLatin1Char('@'), 0, 0), m_app->project()->takes(scene).last().value(QStringLiteral("id")).toString());
+        QCOMPARE(m_app->project()->takes(scene).last().value(QStringLiteral("extends")).toString(), QStringLiteral("take-001"));
+
+        // First/last frame control reaches the provider.
+        const QString first = m_app->grabFrame(scene, QStringLiteral("take-001"), 0.5);
+        QVERIFY(QFileInfo::exists(m_app->project()->abs(first)));
+        m_app->setSceneFrame(scene, QStringLiteral("first"), first);
+        m_app->setSceneFrame(scene, QStringLiteral("last"), first);
+        const auto bundle = m_app->composeScene(scene);
+        QVERIFY(bundle.value(QStringLiteral("text")).toString().contains(QLatin1String("FRAMES:")));
+        const QString jobId = m_app->generateTake(scene);
+        QCOMPARE(waitJob(jobId), Job::Status::Succeeded);
+        const auto result = m_app->jobQueue()->job(jobId)->result();
+        QVERIFY(result.value(QStringLiteral("firstFrame")).toString().endsWith(QLatin1String(".png")));
+        QVERIFY(!result.value(QStringLiteral("lastFrame")).toString().isEmpty());
+
+        // Export every clip as its own file.
+        const QString dir = m_tmp.filePath(QStringLiteral("clips"));
+        m_app->exportClips(dir);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_app->exporting(), 60000);
+        QCOMPARE(QDir(dir).entryList({QStringLiteral("*.mp4")}).size(), int(m_app->sceneClips(scene).size()));
+    }
+
     void chatTools()
     {
         // Safe tools run immediately.

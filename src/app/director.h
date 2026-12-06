@@ -71,6 +71,11 @@ class Director : public QObject
     Q_PROPERTY(double exportProgress READ exportProgress NOTIFY exportChanged)
     Q_PROPERTY(QVariantMap busyEdits READ busyEdits NOTIFY busyEditsChanged)
 
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
+    Q_PROPERTY(QString undoLabel READ undoLabel NOTIFY historyChanged)
+    Q_PROPERTY(QString redoLabel READ redoLabel NOTIFY historyChanged)
+
     Q_PROPERTY(bool ffmpegAvailable READ ffmpegAvailable CONSTANT)
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString keyStorage READ keyStorage CONSTANT)
@@ -122,6 +127,10 @@ public:
     bool exporting() const { return m_exportTask != nullptr; }
     double exportProgress() const { return m_exportProgress; }
     QVariantMap busyEdits() const { return m_busyEdits; }
+    bool canUndo() const;
+    bool canRedo() const;
+    QString undoLabel() const;
+    QString redoLabel() const;
     bool ffmpegAvailable() const;
     QString version() const;
     QString keyStorage() const;
@@ -197,6 +206,30 @@ public:
     Q_INVOKABLE void updateTake(const QString &scene, const QString &take, const QVariantMap &fields);
     Q_INVOKABLE QString generateVoiceLine(const QString &scene, int dialogueIndex, const QString &modelKey = {});
 
+    // ---- the cut: clips (ranges of takes) that make up a scene
+    Q_INVOKABLE QVariantList sceneClips(const QString &scene) const;
+    Q_INVOKABLE QString addClip(const QString &scene, const QString &take);
+    Q_INVOKABLE void splitClip(const QString &scene, const QString &clipId, double sourceTime);
+    Q_INVOKABLE void trimClip(const QString &scene, const QString &clipId, double in, double out);
+    Q_INVOKABLE void moveClip(const QString &scene, const QString &clipId, int index);
+    Q_INVOKABLE void removeClip(const QString &scene, const QString &clipId);
+    Q_INVOKABLE void resetCut(const QString &scene);
+
+    // ---- continuity: extend a take, first/last frame control
+    Q_INVOKABLE QVariantMap composeExtend(const QString &scene, const QString &take, const QString &instruction,
+                                          const QString &modelKey = {});
+    Q_INVOKABLE QString extendTake(const QString &scene, const QString &take, const QString &instruction,
+                                   int duration = 5, const QString &modelKey = {}, const QString &promptOverride = {});
+    // which: "first" or "last". rel empty clears it.
+    Q_INVOKABLE void setSceneFrame(const QString &scene, const QString &which, const QString &rel);
+    Q_INVOKABLE QString grabFrame(const QString &scene, const QString &take, double time);
+    Q_INVOKABLE bool useLastFrameOfPreviousScene(const QString &scene);
+    Q_INVOKABLE void importSceneFrame(const QString &scene, const QString &which, const QString &fileUrl);
+
+    // ---- undo / redo
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+
     // ---- graybox edits
     Q_INVOKABLE QString createEdit(const QString &scene, const QString &take);
     Q_INVOKABLE void updateEdit(const QString &scene, const QString &edit, const QVariantMap &fields);
@@ -205,7 +238,12 @@ public:
     Q_INVOKABLE QVariantList grayboxSetKey(const QVariantList &tracks, const QString &trackId, double t,
                                            double x, double y, double w, double h) const;
     Q_INVOKABLE QVariantList grayboxRemoveKey(const QVariantList &tracks, const QString &trackId, double t) const;
-    Q_INVOKABLE QVariantList grayboxAddTrack(const QVariantList &tracks, const QString &mode, double t) const;
+    Q_INVOKABLE QVariantList grayboxAddTrack(const QVariantList &tracks, const QString &mode, double t,
+                                             const QString &shape = QStringLiteral("rect")) const;
+    // points: [x0, y0, x1, y1, ...] normalized to the frame; radius: fraction of the frame width.
+    Q_INVOKABLE QVariantList grayboxAddStroke(const QVariantList &tracks, const QString &trackId, double t,
+                                              const QVariantList &points, double radius) const;
+    Q_INVOKABLE QVariantList grayboxClearStrokes(const QVariantList &tracks, const QString &trackId) const;
     Q_INVOKABLE void renderEdit(const QString &scene, const QString &edit, bool submit, const QString &modelKey = {},
                                 const QString &promptOverride = {});
     Q_INVOKABLE QVariantMap composeEdit(const QString &scene, const QString &edit, const QString &modelKey = {});
@@ -213,6 +251,8 @@ public:
     // ---- timeline
     Q_INVOKABLE QVariantList timeline() const;
     Q_INVOKABLE void exportTimeline(const QString &fileUrl);
+    // Every clip as its own file (01-opening-1.mp4, ...) for finishing in another editor.
+    Q_INVOKABLE void exportClips(const QString &folderUrl);
     Q_INVOKABLE void cancelExport();
 
     // ---- jobs
@@ -268,6 +308,7 @@ signals:
     void thumbnailsChanged();
     void exportChanged();
     void busyEditsChanged();
+    void historyChanged();
     void toast(const QString &message, const QString &kind);
     void transcriptionReady(const QString &field, const QString &text);
     void jobCompleted(const QString &jobId, bool ok);
@@ -284,6 +325,9 @@ private:
     void onJobFinished(Job *job);
     QString appendHistory(QJsonObject &obj, const QString &srcAbs, const QString &relDir, bool setAsSheet);
     void openedProject();
+    double takeDuration(const QString &scene, const QString &take) const;
+    QJsonArray materializedClips(const QString &scene) const;
+    void saveClips(const QString &scene, const QJsonArray &clips, const QString &label);
 
     QString m_configDir;
     QNetworkAccessManager *m_nam;

@@ -20,7 +20,9 @@ QJsonObject ModelInfo::toJson() const
             {QStringLiteral("aspectRatios"), QJsonArray::fromStringList(aspectRatios)},
             {QStringLiteral("durations"), d},
             {QStringLiteral("notes"), notes},
-            {QStringLiteral("custom"), custom}};
+            {QStringLiteral("custom"), custom},
+            {QStringLiteral("firstFrame"), firstFrame},
+            {QStringLiteral("lastFrame"), lastFrame}};
 }
 
 ModelInfo ModelInfo::fromJson(const QJsonObject &o)
@@ -39,6 +41,8 @@ ModelInfo ModelInfo::fromJson(const QJsonObject &o)
         m.durations << d.toInt();
     m.notes = o.value(QStringLiteral("notes")).toString();
     m.custom = o.value(QStringLiteral("custom")).toBool();
+    m.firstFrame = o.value(QStringLiteral("firstFrame")).toBool();
+    m.lastFrame = o.value(QStringLiteral("lastFrame")).toBool();
     return m;
 }
 

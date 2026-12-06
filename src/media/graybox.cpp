@@ -3,6 +3,7 @@
 
 #include <QPainter>
 #include <QPainterPath>
+#include <QPainterPathStroker>
 
 #include <algorithm>
 #include <cmath>
@@ -51,12 +52,24 @@ QJsonObject GrayTrack::toJson() const
                              {QStringLiteral("y"), key.box.y()},
                              {QStringLiteral("w"), key.box.width()},
                              {QStringLiteral("h"), key.box.height()}});
-    return {{QStringLiteral("id"), id},
-            {QStringLiteral("mode"), mode},
-            {QStringLiteral("shape"), shape},
-            {QStringLiteral("start"), start},
-            {QStringLiteral("end"), end},
-            {QStringLiteral("keys"), k}};
+    QJsonArray strokeArr;
+    for (const auto &st : strokes) {
+        QJsonArray pts;
+        for (const auto &p : st.points) {
+            pts.append(p.x());
+            pts.append(p.y());
+        }
+        strokeArr.append(QJsonObject{{QStringLiteral("r"), st.radius}, {QStringLiteral("pts"), pts}});
+    }
+    QJsonObject o{{QStringLiteral("id"), id},
+                  {QStringLiteral("mode"), mode},
+                  {QStringLiteral("shape"), shape},
+                  {QStringLiteral("start"), start},
+                  {QStringLiteral("end"), end},
+                  {QStringLiteral("keys"), k}};
+    if (!strokes.isEmpty())
+        o.insert(QStringLiteral("strokes"), strokeArr);
+    return o;
 }
 
 GrayTrack GrayTrack::fromJson(const QJsonObject &o)
@@ -74,6 +87,16 @@ GrayTrack GrayTrack::fromJson(const QJsonObject &o)
                               k.value(QStringLiteral("w")).toDouble(), k.value(QStringLiteral("h")).toDouble())});
     }
     std::sort(t.keys.begin(), t.keys.end(), [](const auto &a, const auto &b) { return a.t < b.t; });
+    for (const auto &sv : o.value(QStringLiteral("strokes")).toArray()) {
+        const auto so = sv.toObject();
+        GrayStroke st;
+        st.radius = so.value(QStringLiteral("r")).toDouble(0.05);
+        const auto pts = so.value(QStringLiteral("pts")).toArray();
+        for (int i = 0; i + 1 < pts.size(); i += 2)
+            st.points.append(QPointF(pts[i].toDouble(), pts[i + 1].toDouble()));
+        if (!st.points.isEmpty())
+            t.strokes.append(st);
+    }
     return t;
 }
 
@@ -95,6 +118,36 @@ QJsonArray tracksToJson(const QList<GrayTrack> &tracks)
     return out;
 }
 
+QPainterPath shapeAt(const GrayTrack &track, double t, const QSize &size)
+{
+    const QRectF r = toPixels(track.boxAt(t), size);
+    QPainterPath path;
+    if (track.shape == QLatin1String("ellipse")) {
+        path.addEllipse(r);
+    } else if (track.shape == QLatin1String("brush")) {
+        path.setFillRule(Qt::WindingFill);
+        for (const auto &st : track.strokes) {
+            const double width = std::max(1.0, st.radius * 2 * r.width());
+            auto map = [&](const QPointF &p) { return QPointF(r.x() + p.x() * r.width(), r.y() + p.y() * r.height()); };
+            if (st.points.size() == 1) {
+                path.addEllipse(map(st.points.first()), width / 2, width / 2);
+                continue;
+            }
+            QPainterPath line(map(st.points.first()));
+            for (int i = 1; i < st.points.size(); ++i)
+                line.lineTo(map(st.points[i]));
+            QPainterPathStroker stroker;
+            stroker.setWidth(width);
+            stroker.setCapStyle(Qt::RoundCap);
+            stroker.setJoinStyle(Qt::RoundJoin);
+            path.addPath(stroker.createStroke(line));
+        }
+    } else {
+        path.addRect(r);
+    }
+    return path;
+}
+
 QImage renderMask(const QList<GrayTrack> &tracks, double t, const QSize &size)
 {
     QImage img(size, QImage::Format_RGBA8888);
@@ -110,11 +163,7 @@ QImage renderMask(const QList<GrayTrack> &tracks, double t, const QSize &size)
         if (track.mode != QLatin1String("reveal") || !track.activeAt(t))
             continue;
         anyReveal = true;
-        const QRectF r = toPixels(track.boxAt(t), size);
-        if (track.shape == QLatin1String("ellipse"))
-            reveal.addEllipse(r);
-        else
-            reveal.addRect(r);
+        reveal.addPath(shapeAt(track, t, size));
     }
     if (anyReveal) {
         QPainterPath full;
@@ -125,11 +174,9 @@ QImage renderMask(const QList<GrayTrack> &tracks, double t, const QSize &size)
     for (const auto &track : tracks) {
         if (track.mode == QLatin1String("reveal") || !track.activeAt(t))
             continue;
-        const QRectF r = toPixels(track.boxAt(t), size);
-        if (track.shape == QLatin1String("ellipse"))
-            p.drawEllipse(r);
-        else
-            p.drawRect(r);
+        QPainterPath shape = shapeAt(track, t, size);
+        shape.setFillRule(Qt::WindingFill);
+        p.drawPath(shape);
     }
     p.end();
     return img;
@@ -148,7 +195,8 @@ QJsonArray boxesAt(const QList<GrayTrack> &tracks, double t)
                                {QStringLiteral("h"), b.height()},
                                {QStringLiteral("mode"), track.mode},
                                {QStringLiteral("shape"), track.shape},
-                               {QStringLiteral("trackId"), track.id}});
+                               {QStringLiteral("trackId"), track.id},
+                               {QStringLiteral("strokes"), track.toJson().value(QStringLiteral("strokes"))}});
     }
     return out;
 }

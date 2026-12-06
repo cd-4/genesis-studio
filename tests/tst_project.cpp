@@ -145,6 +145,70 @@ private slots:
         QVERIFY(QFile::exists(outside.fileName()));
     }
 
+    void undoRedo()
+    {
+        QTemporaryDir tmp;
+        Project p;
+        QVERIFY(p.create(tmp.filePath(QStringLiteral("proj")), QStringLiteral("x")));
+        QVERIFY(!p.canUndo());
+
+        const QString bill = p.addCharacter(QStringLiteral("Bill"));
+        p.endStep();
+        auto c = p.character(bill);
+        c.insert(QStringLiteral("description"), QStringLiteral("tall"));
+        p.saveCharacter(c);
+        p.setStepLabel(QStringLiteral("Describe Bill"));
+        p.endStep();
+        QCOMPARE(p.undoLabel(), QStringLiteral("Describe Bill"));
+
+        QVERIFY(p.undo());
+        QCOMPARE(p.character(bill).value(QStringLiteral("description")).toString(), QString());
+        QVERIFY(p.canRedo());
+        QVERIFY(p.redo());
+        QCOMPARE(p.character(bill).value(QStringLiteral("description")).toString(), QStringLiteral("tall"));
+        QVERIFY(p.undo());
+        QVERIFY(p.undo());
+        QVERIFY(p.character(bill).isEmpty()); // creation undone
+        QVERIFY(!QFile::exists(p.abs(QStringLiteral("characters/bill/character.json"))));
+
+        // A new change clears the redo stack.
+        p.addLocation(QStringLiteral("Street"));
+        p.endStep();
+        QVERIFY(!p.canRedo());
+    }
+
+    void undoRestoresDeletedMedia()
+    {
+        QTemporaryDir tmp;
+        Project p;
+        QVERIFY(p.create(tmp.filePath(QStringLiteral("proj")), QStringLiteral("x")));
+        const QString s = p.addScene(QStringLiteral("S"));
+        QFile v(tmp.filePath(QStringLiteral("v.mp4")));
+        QVERIFY(v.open(QIODevice::WriteOnly));
+        v.write("video");
+        v.close();
+        const QString t = p.addTake(s, v.fileName(), {});
+        p.endStep();
+        const QString video = p.abs(p.take(s, t).value(QStringLiteral("video")).toString());
+        QVERIFY(QFile::exists(video));
+
+        QVERIFY(p.removeTake(s, t));
+        p.endStep();
+        QVERIFY(!QFile::exists(video));
+        QVERIFY(p.undo());
+        QVERIFY(QFile::exists(video)); // back from .director/trash
+        QVERIFY(!p.take(s, t).isEmpty());
+        QCOMPARE(p.scene(s).value(QStringLiteral("selectedTake")).toString(), t);
+
+        // Deleting a whole scene folder is undoable too.
+        QVERIFY(p.removeScene(s));
+        p.endStep();
+        QVERIFY(p.scene(s).isEmpty());
+        QVERIFY(p.undo());
+        QVERIFY(!p.scene(s).isEmpty());
+        QVERIFY(QFile::exists(video));
+    }
+
     void changedSignal()
     {
         QTemporaryDir tmp;

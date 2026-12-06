@@ -3,6 +3,7 @@ add_library(directorcore STATIC
     core/jsonio.cpp core/jsonio.h
     core/slug.cpp core/slug.h
     core/project.cpp core/project.h
+    core/cutlist.cpp core/cutlist.h
     prompt/templateengine.cpp prompt/templateengine.h
     prompt/templatestore.cpp prompt/templatestore.h
     prompt/mentionresolver.cpp prompt/mentionresolver.h

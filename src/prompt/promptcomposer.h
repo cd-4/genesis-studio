@@ -26,7 +26,9 @@ struct PromptBundle
     QString text;
     QList<RefImage> refs; // ordered: refs[0] is "reference image 1"
     QString refVideo;     // relative path, optional
-    QString refVideoRole; // "performance", "graybox"
+    QString refVideoRole; // "performance", "graybox", "extend"
+    QString firstFrame;   // relative path: the video must start on this image
+    QString lastFrame;    // relative path: the video must end on this image
     QStringList warnings;
     QJsonArray cast; // [{character, outfit, name}]
 
@@ -38,6 +40,8 @@ struct ModelLimits
 {
     int maxRefImages = 8;
     bool acceptsRefVideo = false;
+    bool firstFrame = true;
+    bool lastFrame = true;
 };
 
 // Turns project data and a template into a PromptBundle. Pure: never touches the network.
@@ -57,6 +61,9 @@ public:
     // Graybox edit of a take; `maskedVideo` is the rendered gray video (relative path).
     PromptBundle composeGrayboxEdit(const QJsonObject &scene, const QJsonObject &edit,
                                     const QString &maskedVideo, const ModelLimits &limits) const;
+    // Continue `take` (relative video path) with what should happen next.
+    PromptBundle composeExtend(const QJsonObject &scene, const QString &takeVideo, const QString &instruction,
+                               const ModelLimits &limits) const;
     QString chatSystemPrompt(const QString &currentScene = {}) const;
 
     // The effective cast of a scene: explicit cast rows merged with @mentions/names in the text.

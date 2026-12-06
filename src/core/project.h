@@ -3,9 +3,11 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QList>
 #include <QMap>
 #include <QObject>
 #include <QString>
+#include <optional>
 
 namespace director {
 
@@ -112,13 +114,57 @@ public:
 
     QString lastError() const { return m_lastError; }
 
+    // ---- undo / redo ----------------------------------------------------------------
+    // Every change to project JSON is recorded. Changes made in the same event-loop turn
+    // (one user action) form one step. Deleted media go to .director/trash so undo can
+    // bring them back.
+    bool canUndo() const;
+    bool canRedo() const { return !m_redo.isEmpty(); }
+    QString undoLabel() const;
+    QString redoLabel() const { return m_redo.isEmpty() ? QString() : m_redo.last().label; }
+    bool undo();
+    bool redo();
+    // Names the step being recorded (shown as "Undo <label>").
+    void setStepLabel(const QString &label);
+    // Closes the step being recorded (otherwise done automatically on the next event-loop turn).
+    void endStep();
+    void clearHistory();
+
 signals:
     void changed();
+    void historyChanged();
     void opened();
     void closed();
 
 private:
+    struct FileChange
+    {
+        QString rel;
+        std::optional<QByteArray> before;
+        std::optional<QByteArray> after;
+    };
+    struct MoveChange
+    {
+        QString from; // relative paths
+        QString to;
+    };
+    struct Step
+    {
+        QString label;
+        QList<FileChange> files;
+        QList<MoveChange> moves;
+        bool isEmpty() const { return files.isEmpty() && moves.isEmpty(); }
+    };
+
     bool write(const QString &rel, const QJsonObject &obj);
+    bool removeJsonFile(const QString &rel);
+    // Moves a file or folder to .director/trash (recorded for undo).
+    bool trash(const QString &rel);
+    Step &openStep();
+    void recordBefore(const QString &rel);
+    void recordAfter(const QString &rel);
+    void applyStep(const Step &step, bool forward);
+    void reload();
     void loadAll();
     static QString key(const QString &a, const QString &b) { return a + QLatin1Char('/') + b; }
     bool removeDir(const QString &rel);
@@ -134,6 +180,12 @@ private:
     QMap<QString, QJsonObject> m_scenes;
     QMap<QString, QJsonObject> m_takes; // "scene/take"
     QMap<QString, QJsonObject> m_edits; // "scene/edit"
+
+    QList<Step> m_undo;
+    QList<Step> m_redo;
+    std::optional<Step> m_step;
+    bool m_replaying = false;
+    int m_trashCounter = 0;
 };
 
 } // namespace director

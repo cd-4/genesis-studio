@@ -227,7 +227,7 @@ bool MediaService::thumbnail(const QString &video, const QString &outPng, double
     p.start(ffmpeg(), {QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("error"),
                        QStringLiteral("-ss"), num(seconds), QStringLiteral("-i"), video,
                        QStringLiteral("-frames:v"), QStringLiteral("1"), QStringLiteral("-vf"),
-                       QStringLiteral("scale=%1:-2").arg(width), outPng});
+                       width > 0 ? QStringLiteral("scale=%1:-2").arg(width) : QStringLiteral("null"), outPng});
     if (!p.waitForFinished(30000) || p.exitCode() != 0 || !QFileInfo::exists(outPng)) {
         if (seconds > 0) // very short clips: fall back to the first frame
             return thumbnail(video, outPng, 0, width);

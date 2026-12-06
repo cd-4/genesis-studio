@@ -56,8 +56,8 @@ QList<ModelInfo> GoogleProvider::builtInModels() const
         ModelInfo{id(), QStringLiteral("gemini-3.1-flash-image"), QStringLiteral("Nano Banana 2 (Gemini 3.1 Flash Image)"), {Cap::Image, Cap::ImageEdit}, 14, false, imgAr, {}, {}},
         ModelInfo{id(), QStringLiteral("gemini-3-pro-image"), QStringLiteral("Nano Banana Pro"), {Cap::Image, Cap::ImageEdit}, 14, false, imgAr, {}, {}},
         ModelInfo{id(), QStringLiteral("gemini-omni-1.2-flash"), QStringLiteral("Gemini Omni 1.2 Flash"),
-                  {Cap::Video, Cap::VideoEdit, Cap::MotionRef}, 6, true, vidAr, {4, 6, 8, 10, 15},
-                  QStringLiteral("Edits input videos up to 15 s.")},
+                  {Cap::Video, Cap::VideoEdit, Cap::VideoExtend, Cap::MotionRef}, 6, true, vidAr, {4, 6, 8, 10, 15},
+                  QStringLiteral("Edits input videos up to 15 s and extends clips (uses the last 10 s).")},
     };
 }
 
@@ -116,7 +116,7 @@ void GoogleProvider::start(Job *job)
     const QString cap = job->capability();
     if (cap == Cap::Image || cap == Cap::ImageEdit)
         startImage(job);
-    else if (cap == Cap::Video || cap == Cap::VideoEdit || cap == Cap::MotionRef)
+    else if (cap == Cap::Video || cap == Cap::VideoEdit || cap == Cap::VideoExtend || cap == Cap::MotionRef)
         startVideo(job);
     else
         job->fail(tr("Google cannot do \"%1\" in Director yet.").arg(cap));
@@ -194,7 +194,7 @@ void GoogleProvider::startVideo(Job *job)
     if (params.contains(QStringLiteral("aspectRatio")))
         format.insert(QStringLiteral("aspect_ratio"), params.value(QStringLiteral("aspectRatio")));
     format.insert(QStringLiteral("resolution"), params.value(QStringLiteral("resolution")).toString(QStringLiteral("720p")));
-    if (params.contains(QStringLiteral("duration")) && video.isEmpty())
+    if (params.contains(QStringLiteral("duration")) && (video.isEmpty() || job->capability() == Cap::VideoExtend))
         format.insert(QStringLiteral("duration"), QStringLiteral("%1s").arg(params.value(QStringLiteral("duration")).toInt()));
     const QJsonObject body{{QStringLiteral("model"), job->model},
                            {QStringLiteral("input"), input},

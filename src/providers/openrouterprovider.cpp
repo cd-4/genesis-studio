@@ -6,6 +6,8 @@
 #include <QNetworkReply>
 #include <QUrlQuery>
 
+#include <utility>
+
 namespace director {
 
 namespace {
@@ -46,7 +48,8 @@ QList<ModelInfo> OpenRouterProvider::builtInModels() const
 {
     const QStringList ar{QStringLiteral("16:9"), QStringLiteral("9:16"), QStringLiteral("1:1")};
     auto video = [&](const char *id, const char *name) {
-        return ModelInfo{this->id(), QLatin1String(id), QLatin1String(name), {Cap::Video}, 3, false, ar, {4, 6, 8}, {}};
+        return ModelInfo{this->id(), QLatin1String(id), QLatin1String(name), {Cap::Video, Cap::VideoExtend}, 3, false, ar, {4, 6, 8},
+                         QStringLiteral("Extends only clips that were generated through OpenRouter.")}.frames(true, true);
     };
     return {
         ModelInfo{id(), QStringLiteral("google/gemini-3.1-flash-image"), QStringLiteral("Gemini 3.1 Flash Image (Nano Banana 2)"), {Cap::Image, Cap::ImageEdit}, 14, false, ar, {}, {}},
@@ -127,7 +130,7 @@ void OpenRouterProvider::start(Job *job)
     const QString cap = job->capability();
     if (cap == Cap::Image || cap == Cap::ImageEdit)
         startImage(job);
-    else if (cap == Cap::Video)
+    else if (cap == Cap::Video || cap == Cap::VideoExtend)
         startVideo(job);
     else
         job->fail(tr("OpenRouter cannot do \"%1\" in Director yet.").arg(cap));
@@ -187,6 +190,26 @@ void OpenRouterProvider::startVideo(Job *job)
                                 {QStringLiteral("image_url"), QJsonObject{{QStringLiteral("url"), net::dataUri(ref)}}}});
     if (!refs.isEmpty())
         body.insert(QStringLiteral("input_references"), refs);
+    QJsonArray frames;
+    for (const auto &[key, type] : {std::pair{QStringLiteral("firstFrame"), QStringLiteral("first_frame")},
+                                    std::pair{QStringLiteral("lastFrame"), QStringLiteral("last_frame")}}) {
+        const QString path = params.value(key).toString();
+        if (!path.isEmpty())
+            frames.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image_url")},
+                                      {QStringLiteral("image_url"), QJsonObject{{QStringLiteral("url"), net::dataUri(path)}}},
+                                      {QStringLiteral("frame_type"), type}});
+    }
+    if (!frames.isEmpty())
+        body.insert(QStringLiteral("frame_images"), frames);
+    if (job->capability() == Cap::VideoExtend) {
+        // OpenRouter extends its own earlier jobs rather than arbitrary uploaded videos.
+        const QString previous = params.value(QStringLiteral("previousJobId")).toString();
+        if (previous.isEmpty() || params.value(QStringLiteral("previousProvider")).toString() != id()) {
+            job->fail(tr("OpenRouter can only extend clips it generated itself. Pick Gemini Omni or Grok to extend this clip."));
+            return;
+        }
+        body.insert(QStringLiteral("previous_job_id"), previous);
+    }
     job->setProgress(-1, tr("Submitting video job…"));
     net::onFinished(postJson(QUrl(kBase + QStringLiteral("/videos")), headers(), body), job, [this, job](const net::Response &r) {
         if (!r.ok()) {
@@ -202,7 +225,7 @@ void OpenRouterProvider::startVideo(Job *job)
             job->fail(tr("OpenRouter did not return a job id."));
             return;
         }
-        job->setState({{QStringLiteral("pollingUrl"), polling}, {QStringLiteral("id"), id}});
+        job->setState({{QStringLiteral("pollingUrl"), polling}, {QStringLiteral("id"), id}, {QStringLiteral("remoteJobId"), id}});
         job->setProgress(-1, tr("Queued at OpenRouter"));
         later(job, 5000, [this, job] { pollVideo(job); });
     });

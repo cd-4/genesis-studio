@@ -15,9 +15,10 @@ inline const QString ImageEdit = QStringLiteral("imageEdit"); // image + instruc
 inline const QString Video = QStringLiteral("video");         // text (+ refs) -> video
 inline const QString VideoEdit = QStringLiteral("videoEdit"); // input video + instruction -> video
 inline const QString MotionRef = QStringLiteral("motionRef"); // driving performance video -> video
+inline const QString VideoExtend = QStringLiteral("videoExtend"); // continue an existing clip
 inline const QString Voice = QStringLiteral("voice");         // text -> speech
 inline const QString Stt = QStringLiteral("stt");             // speech -> text
-inline QStringList all() { return {Chat, Image, ImageEdit, Video, VideoEdit, MotionRef, Voice, Stt}; }
+inline QStringList all() { return {Chat, Image, ImageEdit, Video, VideoEdit, VideoExtend, MotionRef, Voice, Stt}; }
 } // namespace Cap
 
 struct ModelInfo
@@ -32,6 +33,15 @@ struct ModelInfo
     QList<int> durations; // seconds; empty = provider default
     QString notes;
     bool custom = false; // added by the user
+    bool firstFrame = false; // can start the video on a given image
+    bool lastFrame = false;  // can end the video on a given image
+
+    ModelInfo &frames(bool first, bool last)
+    {
+        firstFrame = first;
+        lastFrame = last;
+        return *this;
+    }
 
     QString key() const { return provider + QLatin1Char(':') + id; }
     bool has(const QString &cap) const { return caps.contains(cap); }

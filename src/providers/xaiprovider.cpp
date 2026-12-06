@@ -4,6 +4,8 @@
 #include "../jobs/job.h"
 
 #include <QNetworkReply>
+
+#include <algorithm>
 #include <QRegularExpression>
 
 namespace director {
@@ -28,9 +30,10 @@ QList<ModelInfo> XaiProvider::builtInModels() const
     return {
         ModelInfo{id(), QStringLiteral("grok-4.7"), QStringLiteral("Grok 4.7"), {Cap::Chat}, 0, false, {}, {}, {}},
         ModelInfo{id(), QStringLiteral("grok-imagine-image-2.0"), QStringLiteral("Grok Imagine Image 2.0"), {Cap::Image, Cap::ImageEdit}, 5, false, ar, {}, {}},
-        ModelInfo{id(), QStringLiteral("grok-imagine-video-1.5"), QStringLiteral("Grok Imagine Video 1.5"), {Cap::Video}, 4, false, ar, {4, 6, 8, 10, 15}, {}},
-        ModelInfo{id(), QStringLiteral("grok-imagine-video"), QStringLiteral("Grok Imagine Video (edit)"), {Cap::VideoEdit}, 0, true, ar, {},
-                  QStringLiteral("Edits an input video.")},
+        ModelInfo{id(), QStringLiteral("grok-imagine-video-1.5"), QStringLiteral("Grok Imagine Video 1.5"), {Cap::Video}, 4, false, ar, {4, 6, 8, 10, 15},
+                  QStringLiteral("A first frame replaces the aspect ratio.")}.frames(true, false),
+        ModelInfo{id(), QStringLiteral("grok-imagine-video"), QStringLiteral("Grok Imagine Video (edit / extend)"), {Cap::VideoEdit, Cap::VideoExtend}, 0, true, ar, {2, 4, 6, 8, 10},
+                  QStringLiteral("Edits or extends an input video.")},
     };
 }
 
@@ -49,7 +52,7 @@ void XaiProvider::start(Job *job)
     const QString cap = job->capability();
     if (cap == Cap::Image || cap == Cap::ImageEdit)
         startImage(job);
-    else if (cap == Cap::Video || cap == Cap::VideoEdit)
+    else if (cap == Cap::Video || cap == Cap::VideoEdit || cap == Cap::VideoExtend)
         startVideo(job);
     else
         job->fail(tr("xAI cannot do \"%1\" in Director yet.").arg(cap));
@@ -99,12 +102,15 @@ void XaiProvider::startImage(Job *job)
 
 void XaiProvider::startVideo(Job *job)
 {
-    const bool edit = job->capability() == Cap::VideoEdit;
+    const bool edit = job->capability() == Cap::VideoEdit || job->capability() == Cap::VideoExtend;
+    const bool extend = job->capability() == Cap::VideoExtend;
     QJsonObject body{{QStringLiteral("model"), job->model}, {QStringLiteral("prompt"), job->prompt()}};
     const auto params = job->params();
     QString endpoint;
     if (edit) {
-        endpoint = QStringLiteral("/videos/edits");
+        endpoint = extend ? QStringLiteral("/videos/extensions") : QStringLiteral("/videos/edits");
+        if (extend && params.contains(QStringLiteral("duration")))
+            body.insert(QStringLiteral("duration"), std::clamp(params.value(QStringLiteral("duration")).toInt(), 2, 10));
         if (job->refVideo().isEmpty()) {
             job->fail(tr("No input video to edit."));
             return;
@@ -122,6 +128,9 @@ void XaiProvider::startVideo(Job *job)
             refs.append(QJsonObject{{QStringLiteral("url"), net::dataUri(r)}});
         if (!refs.isEmpty())
             body.insert(QStringLiteral("reference_images"), refs);
+        const QString first = params.value(QStringLiteral("firstFrame")).toString();
+        if (!first.isEmpty())
+            body.insert(QStringLiteral("image"), QJsonObject{{QStringLiteral("url"), net::dataUri(first)}});
     }
     job->setProgress(-1, tr("Submitting video job…"));
     net::onFinished(postJson(QUrl(kBase + endpoint), headers(), body), job, [this, job](const net::Response &r) {

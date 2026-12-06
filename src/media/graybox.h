@@ -5,6 +5,8 @@
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPainterPath>
+#include <QPointF>
 #include <QList>
 #include <QRectF>
 #include <QString>
@@ -23,11 +25,20 @@ struct GrayKeyframe
     QRectF box; // normalized
 };
 
+// A painted stroke for "brush" tracks. Points are relative to the track's box (0..1), so a
+// painted shape follows the box as it is keyframed: paint once, then track it over time.
+struct GrayStroke
+{
+    double radius = 0.05; // fraction of the box width
+    QList<QPointF> points;
+};
+
 struct GrayTrack
 {
     QString id;
     QString mode = QStringLiteral("cover");
-    QString shape = QStringLiteral("rect"); // "rect" or "ellipse"
+    QString shape = QStringLiteral("rect"); // "rect", "ellipse" or "brush"
+    QList<GrayStroke> strokes;              // brush only
     double start = 0;
     double end = -1;
     QList<GrayKeyframe> keys; // sorted by t
@@ -47,11 +58,14 @@ QJsonArray tracksToJson(const QList<GrayTrack> &tracks);
 // The overlay for one frame: gray (#808080, opaque) where masked, transparent elsewhere.
 QImage renderMask(const QList<GrayTrack> &tracks, double t, const QSize &size);
 
-// For the live preview: [{x,y,w,h,mode,shape,trackId}] normalized boxes active at `t`.
+// For the live preview: [{x,y,w,h,mode,shape,trackId,strokes}] normalized boxes active at `t`.
 QJsonArray boxesAt(const QList<GrayTrack> &tracks, double t);
 
 // Adds or replaces the keyframe at time t (within 1/100 s) and keeps keys sorted.
 void setKey(GrayTrack &track, double t, const QRectF &box);
+
+// The filled area of a track at time t, in pixels.
+QPainterPath shapeAt(const GrayTrack &track, double t, const QSize &size);
 
 inline const QColor &gray()
 {

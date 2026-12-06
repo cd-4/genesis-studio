@@ -67,6 +67,8 @@ QJsonObject PromptBundle::toJson() const
             {QStringLiteral("refs"), refArr},
             {QStringLiteral("refVideo"), refVideo},
             {QStringLiteral("refVideoRole"), refVideoRole},
+            {QStringLiteral("firstFrame"), firstFrame},
+            {QStringLiteral("lastFrame"), lastFrame},
             {QStringLiteral("warnings"), QJsonArray::fromStringList(warnings)},
             {QStringLiteral("cast"), cast}};
 }
@@ -84,6 +86,8 @@ PromptBundle PromptBundle::fromJson(const QJsonObject &o)
     }
     b.refVideo = o.value(QStringLiteral("refVideo")).toString();
     b.refVideoRole = o.value(QStringLiteral("refVideoRole")).toString();
+    b.firstFrame = o.value(QStringLiteral("firstFrame")).toString();
+    b.lastFrame = o.value(QStringLiteral("lastFrame")).toString();
     for (const auto &w : o.value(QStringLiteral("warnings")).toArray())
         b.warnings << w.toString();
     b.cast = o.value(QStringLiteral("cast")).toArray();
@@ -275,6 +279,22 @@ PromptBundle PromptComposer::composeScene(const QJsonObject &scene, const ModelL
                                 {QStringLiteral("line"), line}};
     }
 
+    // 5. First / last frame control.
+    const auto params = scene.value(QStringLiteral("params")).toObject();
+    b.firstFrame = params.value(QStringLiteral("firstFrame")).toString();
+    b.lastFrame = params.value(QStringLiteral("lastFrame")).toString();
+    if (!b.firstFrame.isEmpty() && !limits.firstFrame) {
+        b.warnings << QObject::tr("This model cannot start on a given first frame; it will be ignored.");
+        b.firstFrame.clear();
+    }
+    if (!b.lastFrame.isEmpty() && !limits.lastFrame) {
+        b.warnings << QObject::tr("This model cannot end on a given last frame; it will be ignored.");
+        b.lastFrame.clear();
+    }
+    ctx.insert(QStringLiteral("startFrame"), !b.firstFrame.isEmpty());
+    ctx.insert(QStringLiteral("endFrame"), !b.lastFrame.isEmpty());
+    ctx.insert(QStringLiteral("hasFrames"), !b.firstFrame.isEmpty() || !b.lastFrame.isEmpty());
+
     ctx.insert(QStringLiteral("vibe"), vibeText(scene));
     ctx.insert(QStringLiteral("cast"), cast);
     ctx.insert(QStringLiteral("scene"), resolver.clean(scene.value(QStringLiteral("description")).toString().trimmed()));
@@ -394,6 +414,37 @@ PromptBundle PromptComposer::composeGrayboxEdit(const QJsonObject &scene, const 
     b.text = render(QStringLiteral("edit.graybox.tmpl"),
                     {{QStringLiteral("vibe"), vibeText(scene)},
                      {QStringLiteral("instruction"), resolver.clean(instruction)},
+                     {QStringLiteral("cast"), cast},
+                     {QStringLiteral("hasCast"), !cast.isEmpty()}},
+                    b);
+    return b;
+}
+
+PromptBundle PromptComposer::composeExtend(const QJsonObject &scene, const QString &takeVideo,
+                                           const QString &instruction, const ModelLimits &limits) const
+{
+    PromptBundle b;
+    RefCollector refs(b, limits.maxRefImages);
+    b.refVideo = takeVideo;
+    b.refVideoRole = QStringLiteral("extend");
+    if (!limits.acceptsRefVideo)
+        b.warnings << QObject::tr("The selected model does not take an input video, so it cannot extend this clip.");
+    b.cast = resolveCast(scene);
+    QVariantList cast;
+    for (const auto &v : b.cast) {
+        const auto row = v.toObject();
+        QVariantMap entry{{kName, row.value(kName).toString()}};
+        if (const int idx = refs.add(sheetFor(row.value(QStringLiteral("character")).toString(), row.value(QStringLiteral("outfit")).toString()),
+                                     QStringLiteral("character"), row.value(kName).toString()))
+            entry.insert(QStringLiteral("refIndex"), idx);
+        cast << entry;
+    }
+    const MentionResolver resolver(m_project.characters());
+    const QString what = resolver.clean(instruction.trimmed());
+    b.text = render(QStringLiteral("extend.video.tmpl"),
+                    {{QStringLiteral("vibe"), vibeText(scene)},
+                     {QStringLiteral("instruction"), what},
+                     {QStringLiteral("scene"), resolver.clean(scene.value(QStringLiteral("description")).toString().trimmed())},
                      {QStringLiteral("cast"), cast},
                      {QStringLiteral("hasCast"), !cast.isEmpty()}},
                     b);

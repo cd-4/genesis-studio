@@ -35,10 +35,18 @@ Item {
     readonly property var boxes: App.grayboxBoxesAt(tracks, t)
     readonly property var busy: App.busyEdits[scene + "/" + editId]
 
+    property bool painting: false        // brush paint mode
+    property real brushSize: 0.03        // radius, fraction of the frame width
+    property var liveStroke: []          // points being painted [x0,y0,x1,y1,...]
+    readonly property var currentTrackObj: trackById(currentTrack)
+    readonly property bool brushTrack: currentTrackObj !== null && currentTrackObj.shape === "brush"
+
     Component.onCompleted: {
         tracks = edit ? (edit.tracks || []) : []
         if (tracks.length) currentTrack = tracks[0].id
     }
+    // Follow undo/redo (but never overwrite edits that are still being saved).
+    onEditChanged: if (edit && !saveTimer.running) tracks = edit.tracks || []
 
     Timer { id: saveTimer; interval: 400; onTriggered: App.updateEdit(root.scene, root.editId, { tracks: root.tracks }) }
     function setTracks(t) { tracks = t; saveTimer.restart() }
@@ -94,6 +102,7 @@ Item {
                         opacity: maskOpacity.value
                         property var boxes: root.boxes
                         onBoxesChanged: requestPaint()
+                        Connections { target: root; function onLiveStrokeChanged() { mask.requestPaint() } }
                         onWidthChanged: requestPaint()
                         onHeightChanged: requestPaint()
                         onPaint: {
@@ -101,19 +110,46 @@ Item {
                             ctx.reset()
                             const w = width, h = height
                             const reveal = boxes.filter(b => b.mode === "reveal")
-                            const shape = (b) => {
-                                ctx.beginPath()
-                                if (b.shape === "ellipse") ctx.ellipse(b.x * w, b.y * h, b.w * w, b.h * h)
-                                else ctx.rect(b.x * w, b.y * h, b.w * w, b.h * h)
-                            }
                             ctx.fillStyle = "#808080"
+                            ctx.strokeStyle = "#808080"
+                            ctx.lineCap = "round"
+                            ctx.lineJoin = "round"
+                            const strokePath = (pts, bx, by, bw, bh) => {
+                                ctx.beginPath()
+                                ctx.moveTo(bx + pts[0] * bw, by + pts[1] * bh)
+                                if (pts.length === 2) ctx.lineTo(bx + pts[0] * bw + 0.01, by + pts[1] * bh)
+                                for (let i = 2; i + 1 < pts.length; i += 2) ctx.lineTo(bx + pts[i] * bw, by + pts[i + 1] * bh)
+                            }
+                            const draw = (b) => {
+                                const bx = b.x * w, by = b.y * h, bw = b.w * w, bh = b.h * h
+                                if (b.shape === "brush") {
+                                    for (const st of (b.strokes || [])) {
+                                        ctx.lineWidth = Math.max(1, st.r * 2 * bw)
+                                        strokePath(st.pts, bx, by, bw, bh)
+                                        ctx.stroke()
+                                    }
+                                    return
+                                }
+                                ctx.beginPath()
+                                if (b.shape === "ellipse") ctx.ellipse(bx, by, bw, bh)
+                                else ctx.rect(bx, by, bw, bh)
+                                ctx.fill()
+                            }
                             if (reveal.length) {
                                 ctx.fillRect(0, 0, w, h)
                                 ctx.globalCompositeOperation = "destination-out"
-                                for (const b of reveal) { shape(b); ctx.fill() }
+                                for (const b of reveal) draw(b)
                                 ctx.globalCompositeOperation = "source-over"
                             }
-                            for (const b of boxes) if (b.mode !== "reveal") { shape(b); ctx.fill() }
+                            for (const b of boxes) if (b.mode !== "reveal") draw(b)
+                            // The stroke being painted right now.
+                            if (root.liveStroke.length >= 2) {
+                                ctx.globalCompositeOperation = root.currentTrackObj && root.currentTrackObj.mode === "reveal" ? "destination-out" : "source-over"
+                                ctx.lineWidth = Math.max(1, root.brushSize * 2 * w)
+                                strokePath(root.liveStroke, 0, 0, w, h)
+                                ctx.stroke()
+                                ctx.globalCompositeOperation = "source-over"
+                            }
                         }
                     }
 
@@ -125,7 +161,7 @@ Item {
                             for (const b of root.boxes) if (b.trackId === root.currentTrack) return b
                             return null
                         }
-                        visible: box !== null && !root.showRendered
+                        visible: box !== null && !root.showRendered && !(root.painting && root.brushTrack)
                         x: box ? box.x * parent.width : 0
                         y: box ? box.y * parent.height : 0
                         width: box ? box.w * parent.width : 0
@@ -171,6 +207,28 @@ Item {
                                 onReleased: handle.commit()
                             }
                         }
+                    }
+                }
+
+                // Brush painting over the frame.
+                MouseArea {
+                    parent: player.overlay
+                    anchors.fill: parent
+                    enabled: root.painting && root.brushTrack && !root.showRendered
+                    visible: enabled
+                    z: 5
+                    cursorShape: Qt.CrossCursor
+                    onPressed: (m) => { player.player.pause(); root.liveStroke = [m.x / width, m.y / height] }
+                    onPositionChanged: (m) => {
+                        if (!pressed) return
+                        const p = root.liveStroke.slice()
+                        p.push(m.x / width, m.y / height)
+                        root.liveStroke = p
+                    }
+                    onReleased: {
+                        if (root.liveStroke.length >= 2)
+                            root.setTracks(App.grayboxAddStroke(root.tracks, root.currentTrack, root.t, root.liveStroke, root.brushSize))
+                        root.liveStroke = []
                     }
                 }
 
@@ -246,6 +304,31 @@ Item {
                         RowLayout {
                             AppButton { compact: true; text: qsTr("+ Cover box"); onClicked: { root.setTracks(App.grayboxAddTrack(root.tracks, "cover", root.t)); root.currentTrack = root.tracks[root.tracks.length - 1].id } }
                             AppButton { compact: true; text: qsTr("+ Reveal box"); onClicked: { root.setTracks(App.grayboxAddTrack(root.tracks, "reveal", root.t)); root.currentTrack = root.tracks[root.tracks.length - 1].id } }
+                            AppButton { compact: true; glyph: "🖌"; text: qsTr("+ Brush"); onClicked: { root.setTracks(App.grayboxAddTrack(root.tracks, "cover", root.t, "brush")); root.currentTrack = root.tracks[root.tracks.length - 1].id; root.painting = true } }
+                        }
+                        ColumnLayout {
+                            visible: root.brushTrack
+                            Layout.fillWidth: true
+                            spacing: 4
+                            RowLayout {
+                                AppButton {
+                                    compact: true
+                                    kind: root.painting ? "primary" : "secondary"
+                                    glyph: "🖌"
+                                    text: root.painting ? qsTr("Painting") : qsTr("Paint")
+                                    onClicked: root.painting = !root.painting
+                                }
+                                Text { text: qsTr("Size"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
+                                Slider { from: 0.005; to: 0.15; value: root.brushSize; onMoved: root.brushSize = value; Layout.fillWidth: true }
+                                AppButton { compact: true; kind: "ghost"; text: qsTr("Clear"); onClicked: root.setTracks(App.grayboxClearStrokes(root.tracks, root.currentTrack)) }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: Theme.textFaint
+                                font.pixelSize: Theme.fontSmall
+                                text: qsTr("Paint the shape, then turn painting off and move or resize the box at other times: the painted shape follows the box's keyframes.")
+                            }
                         }
                         Repeater {
                             model: root.tracks
@@ -275,9 +358,9 @@ Item {
                                         }
                                         ComboBox {
                                             Layout.preferredWidth: 96
-                                            model: [qsTr("Rect"), qsTr("Ellipse")]
-                                            currentIndex: trackCard.modelData.shape === "ellipse" ? 1 : 0
-                                            onActivated: (i) => root.patchTrack(trackCard.modelData.id, { shape: i === 1 ? "ellipse" : "rect" })
+                                            model: [qsTr("Rect"), qsTr("Ellipse"), qsTr("Brush")]
+                                            currentIndex: ["rect", "ellipse", "brush"].indexOf(trackCard.modelData.shape || "rect")
+                                            onActivated: (i) => root.patchTrack(trackCard.modelData.id, { shape: ["rect", "ellipse", "brush"][i] })
                                         }
                                     }
                                     RowLayout {

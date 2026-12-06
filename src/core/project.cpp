@@ -8,6 +8,8 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -101,6 +103,7 @@ bool Project::open(const QString &dir, QString *error)
     if (isOpen())
         close();
     m_root = QDir(dir).absolutePath();
+    clearHistory();
     m_meta = meta;
     loadAll();
     emit opened();
@@ -113,6 +116,7 @@ void Project::close()
     if (!isOpen())
         return;
     m_root.clear();
+    clearHistory();
     m_meta = {};
     m_vibe = {};
     m_characters.clear();
@@ -219,7 +223,9 @@ QString Project::containedAbs(const QString &rel) const
 bool Project::removeContained(const QString &rel)
 {
     const QString path = containedAbs(rel);
-    return !path.isEmpty() && QFileInfo(path).isFile() && QFile::remove(path);
+    if (path.isEmpty() || !QFileInfo(path).isFile())
+        return false;
+    return trash(this->rel(path));
 }
 
 QString Project::rel(const QString &absPath) const
@@ -267,19 +273,206 @@ QString Project::importFile(const QString &srcAbs, const QString &relDir, bool m
 
 bool Project::write(const QString &rel, const QJsonObject &obj)
 {
+    recordBefore(rel);
     QString err;
-    if (!writeJsonObject(abs(rel), obj, &err)) {
+    const bool ok = writeJsonObject(abs(rel), obj, &err);
+    if (!ok)
         m_lastError = err;
-        return false;
-    }
-    return true;
+    recordAfter(rel);
+    return ok;
+}
+
+bool Project::removeJsonFile(const QString &rel)
+{
+    recordBefore(rel);
+    const bool ok = QFile::remove(abs(rel));
+    recordAfter(rel);
+    return ok;
 }
 
 bool Project::removeDir(const QString &rel)
 {
     if (rel.isEmpty() || rel.contains(QLatin1String("..")))
         return false;
-    return QDir(abs(rel)).removeRecursively();
+    return trash(rel);
+}
+
+bool Project::trash(const QString &rel)
+{
+    if (rel.isEmpty() || containedAbs(rel).isEmpty() || rel.startsWith(QLatin1String(".director")))
+        return false;
+    const QString to = QStringLiteral(".director/trash/%1-%2/%3").arg(timestampId()).arg(++m_trashCounter).arg(rel);
+    QDir().mkpath(QFileInfo(abs(to)).absolutePath());
+    if (!QDir().rename(abs(rel), abs(to))) {
+        // Different volume or locked file: fall back to a plain delete (not undoable).
+        const QFileInfo fi(abs(rel));
+        return fi.isDir() ? QDir(abs(rel)).removeRecursively() : QFile::remove(abs(rel));
+    }
+    if (!m_replaying)
+        openStep().moves.append({rel, to});
+    return true;
+}
+
+// ---------------------------------------------------------------- undo / redo
+
+Project::Step &Project::openStep()
+{
+    if (!m_step) {
+        m_step = Step{};
+        // Everything done during this event-loop turn belongs to the same step.
+        QTimer::singleShot(0, this, &Project::endStep);
+    }
+    return *m_step;
+}
+
+void Project::recordBefore(const QString &rel)
+{
+    if (m_replaying || !isOpen())
+        return;
+    Step &step = openStep();
+    for (const auto &f : step.files)
+        if (f.rel == rel)
+            return; // keep the oldest "before"
+    FileChange c;
+    c.rel = rel;
+    QFile f(abs(rel));
+    if (f.open(QIODevice::ReadOnly))
+        c.before = f.readAll();
+    step.files.append(c);
+}
+
+void Project::recordAfter(const QString &rel)
+{
+    if (m_replaying || !m_step)
+        return;
+    for (auto &c : m_step->files) {
+        if (c.rel != rel)
+            continue;
+        QFile f(abs(rel));
+        if (f.open(QIODevice::ReadOnly))
+            c.after = f.readAll();
+        else
+            c.after.reset();
+    }
+}
+
+void Project::setStepLabel(const QString &label)
+{
+    if (m_replaying || !isOpen())
+        return;
+    Step &step = openStep();
+    if (step.label.isEmpty())
+        step.label = label;
+}
+
+void Project::endStep()
+{
+    if (!m_step)
+        return;
+    Step step = *m_step;
+    m_step.reset();
+    // Drop no-op file changes (written with identical content).
+    step.files.removeIf([](const FileChange &c) { return c.before == c.after; });
+    if (step.isEmpty())
+        return;
+    m_undo.append(step);
+    while (m_undo.size() > 200)
+        m_undo.removeFirst();
+    m_redo.clear();
+    emit historyChanged();
+}
+
+bool Project::canUndo() const
+{
+    return !m_undo.isEmpty() || (m_step && !m_step->isEmpty());
+}
+
+QString Project::undoLabel() const
+{
+    if (m_step && !m_step->isEmpty())
+        return m_step->label;
+    return m_undo.isEmpty() ? QString() : m_undo.last().label;
+}
+
+void Project::clearHistory()
+{
+    m_step.reset();
+    m_undo.clear();
+    m_redo.clear();
+    emit historyChanged();
+}
+
+void Project::applyStep(const Step &step, bool forward)
+{
+    m_replaying = true;
+    auto writeBytes = [this](const QString &rel, const std::optional<QByteArray> &bytes) {
+        if (!bytes) {
+            QFile::remove(abs(rel));
+            return;
+        }
+        QDir().mkpath(QFileInfo(abs(rel)).absolutePath());
+        QSaveFile f(abs(rel));
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(*bytes);
+            f.commit();
+        }
+    };
+    if (forward) {
+        for (const auto &m : step.moves) {
+            QDir().mkpath(QFileInfo(abs(m.to)).absolutePath());
+            QDir().rename(abs(m.from), abs(m.to));
+        }
+        for (const auto &c : step.files)
+            writeBytes(c.rel, c.after);
+    } else {
+        for (auto it = step.files.crbegin(); it != step.files.crend(); ++it)
+            writeBytes(it->rel, it->before);
+        for (auto it = step.moves.crbegin(); it != step.moves.crend(); ++it) {
+            QDir().mkpath(QFileInfo(abs(it->from)).absolutePath());
+            QDir().rename(abs(it->to), abs(it->from));
+        }
+    }
+    m_replaying = false;
+    reload();
+}
+
+bool Project::undo()
+{
+    endStep();
+    if (m_undo.isEmpty())
+        return false;
+    const Step step = m_undo.takeLast();
+    applyStep(step, false);
+    m_redo.append(step);
+    emit historyChanged();
+    return true;
+}
+
+bool Project::redo()
+{
+    endStep();
+    if (m_redo.isEmpty())
+        return false;
+    const Step step = m_redo.takeLast();
+    applyStep(step, true);
+    m_undo.append(step);
+    emit historyChanged();
+    return true;
+}
+
+void Project::reload()
+{
+    m_meta = readJsonObject(abs(QLatin1String(MetaFile)));
+    m_vibe = {};
+    m_characters.clear();
+    m_outfits.clear();
+    m_locations.clear();
+    m_performances.clear();
+    m_scenes.clear();
+    m_takes.clear();
+    m_edits.clear();
+    loadAll();
+    emit changed();
 }
 
 // ---------------------------------------------------------------- meta / vibe
@@ -719,7 +912,7 @@ bool Project::removeTake(const QString &scene, const QString &id)
     const auto t = m_takes.take(key(scene, id));
     if (t.isEmpty())
         return false;
-    QFile::remove(abs(QStringLiteral("scenes/%1/takes/%2.json").arg(scene, id)));
+    removeJsonFile(QStringLiteral("scenes/%1/takes/%2.json").arg(scene, id));
     const QString video = t.value(QStringLiteral("video")).toString();
     if (!video.isEmpty())
         removeContained(video);
@@ -784,7 +977,7 @@ bool Project::removeEdit(const QString &scene, const QString &id)
     const auto e = m_edits.take(key(scene, id));
     if (e.isEmpty())
         return false;
-    QFile::remove(abs(QStringLiteral("scenes/%1/edits/%2.json").arg(scene, id)));
+    removeJsonFile(QStringLiteral("scenes/%1/edits/%2.json").arg(scene, id));
     const QString rendered = e.value(QStringLiteral("rendered")).toString();
     if (!rendered.isEmpty())
         removeContained(rendered);

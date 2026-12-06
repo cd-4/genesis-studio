@@ -79,6 +79,9 @@ ApplicationWindow {
     }
 
     Shortcut { sequence: "Ctrl+,"; onActivated: prefs.open() }
+    // Text fields handle their own undo while focused; these act on the project.
+    Shortcut { sequences: [StandardKey.Undo]; enabled: App.projectOpen && App.canUndo; onActivated: App.undo() }
+    Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: App.projectOpen && App.canRedo; onActivated: App.redo() }
     Shortcut { sequence: "Ctrl+J"; onActivated: window.jobsOpen = !window.jobsOpen }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: window.chatOpen = !window.chatOpen }
 
@@ -180,6 +183,30 @@ ApplicationWindow {
                         spacing: 10
                         Text { text: "⚙"; color: Theme.textDim; font.pixelSize: 16; Layout.preferredWidth: 18 }
                         Text { text: qsTr("Preferences"); color: Theme.text; font.pixelSize: Theme.fontBody; Layout.fillWidth: true }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    AppButton {
+                        Layout.fillWidth: true
+                        compact: true
+                        glyph: "↶"
+                        text: qsTr("Undo")
+                        enabled: App.canUndo
+                        onClicked: App.undo()
+                        ToolTip.visible: hovered
+                        ToolTip.text: (App.undoLabel ? qsTr("Undo %1").arg(App.undoLabel) : qsTr("Undo")) + "  (Ctrl+Z)"
+                    }
+                    AppButton {
+                        Layout.fillWidth: true
+                        compact: true
+                        glyph: "↷"
+                        text: qsTr("Redo")
+                        enabled: App.canRedo
+                        onClicked: App.redo()
+                        ToolTip.visible: hovered
+                        ToolTip.text: (App.redoLabel ? qsTr("Redo %1").arg(App.redoLabel) : qsTr("Redo")) + "  (Ctrl+Shift+Z)"
                     }
                 }
                 RowLayout {

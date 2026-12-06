@@ -86,6 +86,33 @@ private slots:
         QVERIFY(isClear(m, 1, 1)); // corner outside the ellipse
     }
 
+    void brushFollowsTheBox()
+    {
+        GrayTrack t;
+        t.id = QStringLiteral("b");
+        t.shape = QStringLiteral("brush");
+        // A short horizontal stroke across the middle of the box.
+        t.strokes.append({0.1, {QPointF(0.2, 0.5), QPointF(0.8, 0.5)}});
+        t.keys = {{0, QRectF(0, 0, 0.5, 0.5)}, {1, QRectF(0.5, 0.5, 0.5, 0.5)}};
+        QImage m = Graybox::renderMask({t}, 0, QSize(200, 200));
+        QVERIFY(isGray(m, 50, 50));   // stroke within the top-left box
+        QVERIFY(isClear(m, 50, 10));  // above the stroke
+        QVERIFY(isClear(m, 150, 150));
+        m = Graybox::renderMask({t}, 1, QSize(200, 200));
+        QVERIFY(isGray(m, 150, 150)); // moved with the box
+        QVERIFY(isClear(m, 50, 50));
+
+        // Reveal brush keeps only the painted area.
+        t.mode = QStringLiteral("reveal");
+        m = Graybox::renderMask({t}, 0, QSize(200, 200));
+        QVERIFY(isClear(m, 50, 50));
+        QVERIFY(isGray(m, 150, 150));
+
+        const auto back = Graybox::tracksFromJson(Graybox::tracksToJson({t}));
+        QCOMPARE(back[0].strokes.size(), 1);
+        QCOMPARE(back[0].strokes[0].points.size(), 2);
+    }
+
     void inactiveTrackDrawsNothing()
     {
         auto t = track(QStringLiteral("reveal"), {{0, QRectF(0, 0, 0.1, 0.1)}});

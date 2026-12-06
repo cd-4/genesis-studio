@@ -129,7 +129,8 @@ QString MockProvider::description() const
 QList<ModelInfo> MockProvider::builtInModels() const
 {
     ModelInfo img{id(), QStringLiteral("mock-image"), QStringLiteral("Mock image"), {Cap::Image, Cap::ImageEdit}, 14, false, {QStringLiteral("16:9"), QStringLiteral("1:1"), QStringLiteral("9:16")}, {}, {}};
-    ModelInfo vid{id(), QStringLiteral("mock-video"), QStringLiteral("Mock video"), {Cap::Video, Cap::VideoEdit, Cap::MotionRef}, 6, true, {QStringLiteral("16:9"), QStringLiteral("9:16"), QStringLiteral("1:1")}, {4, 6, 8}, {}};
+    ModelInfo vid{id(), QStringLiteral("mock-video"), QStringLiteral("Mock video"), {Cap::Video, Cap::VideoEdit, Cap::VideoExtend, Cap::MotionRef}, 6, true, {QStringLiteral("16:9"), QStringLiteral("9:16"), QStringLiteral("1:1")}, {4, 6, 8}, {}};
+    vid.frames(true, true);
     ModelInfo voice{id(), QStringLiteral("mock-voice"), QStringLiteral("Mock voice"), {Cap::Voice}, 0, false, {}, {}, {}};
     ModelInfo stt{id(), QStringLiteral("mock-stt"), QStringLiteral("Mock transcription"), {Cap::Stt}, 0, false, {}, {}, {}};
     ModelInfo chat{id(), QStringLiteral("mock-chat"), QStringLiteral("Mock chat"), {Cap::Chat}, 0, false, {}, {}, {}};
@@ -150,7 +151,7 @@ void MockProvider::start(Job *job)
         const QString cap = job->capability();
         if (cap == Cap::Image || cap == Cap::ImageEdit)
             makeImage(job);
-        else if (cap == Cap::Video || cap == Cap::VideoEdit || cap == Cap::MotionRef)
+        else if (cap == Cap::Video || cap == Cap::VideoEdit || cap == Cap::VideoExtend || cap == Cap::MotionRef)
             makeVideo(job);
         else if (cap == Cap::Voice)
             makeVoice(job);
@@ -239,10 +240,15 @@ void MockProvider::makeVideo(Job *job)
         task->deleteLater();
         if (!guard)
             return;
-        if (ok)
-            guard->succeed({path});
-        else
+        if (ok) {
+            // Echo what the mock received so tests can check frame control and extension.
+            const auto params = guard->params();
+            guard->succeed({path}, {{QStringLiteral("firstFrame"), params.value(QStringLiteral("firstFrame"))},
+                                    {QStringLiteral("lastFrame"), params.value(QStringLiteral("lastFrame"))},
+                                    {QStringLiteral("capability"), guard->capability()}});
+        } else {
             guard->fail(err);
+        }
     });
 }
 

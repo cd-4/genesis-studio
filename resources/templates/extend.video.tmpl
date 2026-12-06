@@ -1,0 +1,18 @@
+{{! Extend: continue the attached clip. Variables: vibe, instruction, scene, cast[] }}
+Continue the attached video seamlessly from its final frame. Keep the same characters, wardrobe, location, lighting, camera style and pacing; there must be no visible cut.
+
+WHAT HAPPENS NEXT:
+{{#instruction}}{{instruction}}{{/instruction}}{{^instruction}}Continue the action naturally.{{/instruction}}
+
+SCENE CONTEXT:
+{{scene}}
+
+STYLE / VIBE:
+{{vibe}}
+{{#hasCast}}
+
+CHARACTERS:
+{{#cast}}
+- {{name}}{{#refIndex}}: character sheet is reference image {{refIndex}}{{/refIndex}}
+{{/cast}}
+{{/hasCast}}

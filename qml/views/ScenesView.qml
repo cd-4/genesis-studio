@@ -47,6 +47,83 @@ Item {
     }
     MediaPlayer { id: audioPlayer; audioOutput: AudioOutput {} }
 
+    function frameToNextScene() {
+        const i = App.scenes.findIndex(s => s.slug === root.selected)
+        if (i < 0 || i + 1 >= App.scenes.length) { App.toast(qsTr("This is the last scene."), "warning"); return }
+        const f = App.grabFrame(root.selected, root.selectedTake.id, player.position)
+        if (f) App.setSceneFrame(App.scenes[i + 1].slug, "first", f)
+    }
+
+    FileDialog {
+        id: frameDialog
+        property string which: "first"
+        title: qsTr("Choose a frame image")
+        nameFilters: [qsTr("Images (*.png *.jpg *.jpeg *.webp)")]
+        onAccepted: App.importSceneFrame(root.selected, which, selectedFile)
+    }
+
+    PromptPreview {
+        id: extendPreview
+        onGenerate: (key, text) => App.extendTake(root.selected, extendDialog.take, extendInstruction.text, extendDialog.duration, key, text)
+    }
+
+    Dialog {
+        id: extendDialog
+        property string take: ""
+        property int duration: 5
+        function openFor(t) { take = t; open() }
+        anchors.centerIn: Overlay.overlay
+        width: 560
+        modal: true
+        title: qsTr("Extend %1").arg(take)
+        background: Rectangle { color: Theme.panel; radius: Theme.radiusLarge; border.color: Theme.borderStrong }
+        contentItem: ColumnLayout {
+            spacing: Theme.gap
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: Theme.textDim
+                text: qsTr("Generates a continuation that starts where this take ends. The result is added to the scene's cut right after it.")
+            }
+            TextArea2 {
+                id: extendInstruction
+                Layout.fillWidth: true
+                label: qsTr("What happens next")
+                mentions: true
+                minHeight: 90
+                placeholder: qsTr("e.g. @Bill turns to the jury and points at the door.")
+            }
+            RowLayout {
+                ModelPicker { id: extendModel; Layout.fillWidth: true; label: qsTr("Model"); capability: "videoExtend"; onPicked: (k) => value = k }
+                ColumnLayout {
+                    Text { text: qsTr("Add"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
+                    ComboBox {
+                        readonly property var opts: [3, 5, 8, 10]
+                        model: opts.map(d => d + " s")
+                        currentIndex: 1
+                        onActivated: (i) => extendDialog.duration = opts[i]
+                    }
+                }
+            }
+        }
+        footer: DialogButtonBox {
+            background: null
+            padding: Theme.pad
+            AppButton {
+                text: qsTr("Review prompt…")
+                onClicked: {
+                    extendDialog.close()
+                    extendPreview.openWith("videoExtend", ["videoExtend"], extendModel.value,
+                                           (k) => App.composeExtend(root.selected, extendDialog.take, extendInstruction.text, k))
+                }
+            }
+            AppButton {
+                kind: "primary"; glyph: "⇥"; text: qsTr("Extend")
+                onClicked: { App.extendTake(root.selected, extendDialog.take, extendInstruction.text, extendDialog.duration, extendModel.value, ""); extendDialog.close() }
+            }
+        }
+    }
+
     RowLayout {
         anchors.fill: parent
         spacing: 0
@@ -178,10 +255,27 @@ Item {
                         AppButton { compact: true; text: qsTr("Set in"); onClicked: App.updateTake(root.selected, root.selectedTake.id, { "in": player.position }) }
                         AppButton { compact: true; text: qsTr("Set out"); onClicked: App.updateTake(root.selected, root.selectedTake.id, { out: player.position }) }
                         AppButton {
+                            compact: true; text: qsTr("+ Add to cut")
+                            onClicked: App.addClip(root.selected, root.selectedTake.id)
+                            ToolTip.visible: hovered; ToolTip.text: qsTr("Append this take to the scene's cut (see the Timeline).")
+                        }
+                        AppButton {
+                            compact: true; glyph: "⇥"; text: qsTr("Extend…")
+                            onClicked: extendDialog.openFor(root.selectedTake.id)
+                        }
+                        AppButton {
                             compact: true; kind: "primary"; glyph: "▨"; text: qsTr("Graybox edit")
                             enabled: App.ffmpegAvailable
                             onClicked: root.editing = App.createEdit(root.selected, root.selectedTake.id)
                         }
+                    }
+                    RowLayout {
+                        visible: root.selectedTake !== null
+                        Layout.fillWidth: true
+                        Text { text: qsTr("Frame at playhead:"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
+                        AppButton { compact: true; text: qsTr("Use as next scene's first frame"); enabled: App.ffmpegAvailable; onClicked: root.frameToNextScene() }
+                        AppButton { compact: true; text: qsTr("Use as this scene's last frame"); enabled: App.ffmpegAvailable; onClicked: { const f = App.grabFrame(root.selected, root.selectedTake.id, player.position); if (f) App.setSceneFrame(root.selected, "last", f) } }
+                        Item { Layout.fillWidth: true }
                     }
                     ScrollView {
                         Layout.fillWidth: true
@@ -206,6 +300,52 @@ Item {
                                 width: 150; height: 86; radius: Theme.radius; color: "transparent"; border.color: Theme.borderStrong
                                 Text { anchors.centerIn: parent; text: qsTr("+ Import video"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: importTake.open() }
+                            }
+                        }
+                    }
+                    // ---- the scene's cut
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        readonly property var clips: { App.revision; return root.scene ? App.sceneClips(root.selected) : [] }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: root.scene && root.scene.clips && root.scene.clips.length
+                                      ? qsTr("Cut: %n clip(s)", "", parent.parent.clips.length)
+                                      : qsTr("Cut: the selected take (add takes to build a longer cut)")
+                                color: Theme.textDim; font.pixelSize: Theme.fontSmall
+                                Layout.fillWidth: true
+                            }
+                            AppButton {
+                                visible: !!(root.scene && root.scene.clips && root.scene.clips.length > 0)
+                                compact: true; kind: "ghost"; text: qsTr("Reset to selected take")
+                                onClicked: App.resetCut(root.selected)
+                            }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: parent.parent.clips
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    required property int index
+                                    height: 28
+                                    width: clipRow.implicitWidth + 14
+                                    radius: 14
+                                    color: Theme.raised
+                                    border.color: Theme.borderStrong
+                                    Row {
+                                        id: clipRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Text { text: (index + 1) + "."; color: Theme.textFaint; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                        Text { text: modelData.take.replace("take-", "#"); color: Theme.text; font.pixelSize: Theme.fontSmall; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                                        Text { text: modelData["in"].toFixed(1) + "–" + modelData.out.toFixed(1) + "s"; color: Theme.textDim; font.pixelSize: Theme.fontSmall; anchors.verticalCenter: parent.verticalCenter }
+                                        AppButton { compact: true; kind: "ghost"; glyph: "✕"; implicitHeight: 20; onClicked: App.removeClip(root.selected, modelData.id) }
+                                    }
+                                }
                             }
                         }
                     }
@@ -468,6 +608,49 @@ Item {
                             }
                         }
                     }
+                    // ---- first / last frame control
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.pad
+                        readonly property var info: { App.providersRevision; return App.modelInfo(root.scene && root.scene.model ? root.scene.model : App.defaultModel("video")) }
+                        Repeater {
+                            model: [{ which: "first", label: qsTr("First frame") }, { which: "last", label: qsTr("Last frame") }]
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                readonly property string rel: root.scene && root.scene.params ? (root.scene.params[modelData.which + "Frame"] || "") : ""
+                                readonly property bool supported: modelData.which === "first" ? !!parent.info.firstFrame : !!parent.info.lastFrame
+                                spacing: 4
+                                Text {
+                                    text: modelData.label + (supported ? "" : qsTr(" (not supported by this model)"))
+                                    color: supported ? Theme.textDim : Theme.warning
+                                    font.pixelSize: Theme.fontSmall
+                                }
+                                ImageTile {
+                                    width: 200; height: 112
+                                    source: rel ? App.url(rel) : ""
+                                    showDelete: rel !== ""
+                                    onDeleteRequested: App.setSceneFrame(root.selected, modelData.which, "")
+                                }
+                                RowLayout {
+                                    AppButton {
+                                        visible: modelData.which === "first"
+                                        compact: true; text: qsTr("From previous scene")
+                                        enabled: App.ffmpegAvailable
+                                        onClicked: App.useLastFrameOfPreviousScene(root.selected)
+                                    }
+                                    AppButton { compact: true; text: qsTr("Import…"); onClicked: { frameDialog.which = modelData.which; frameDialog.open() } }
+                                }
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            color: Theme.textFaint
+                            font.pixelSize: Theme.fontSmall
+                            text: qsTr("Pin where the shot starts and ends for continuity between scenes. Grab frames from any take with the buttons under the player.")
+                        }
+                    }
+
                     RowLayout {
                         AppButton {
                             text: qsTr("Preview prompt")
