@@ -1,0 +1,12 @@
+BasedOnStyle: WebKit
+ColumnLimit: 120
+AllowShortFunctionsOnASingleLine: InlineOnly
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterClass: true
+  AfterStruct: true
+  AfterNamespace: false
+NamespaceIndentation: None
+PointerAlignment: Right
+SortIncludes: true

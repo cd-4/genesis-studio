@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.cd_4.Director</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Director</name>
+  <summary>AI-forward video editor</summary>
+  <description>
+    <p>
+      Director is a desktop video editor designed for generative AI. Define the vibe of your film,
+      design characters with style sheets and outfit variants, describe locations, and write scenes:
+      Director assembles each prompt with the right reference images and sends it to the image, video
+      and voice models you choose. Grayboxing lets you mask regions of a take and send it back to a
+      video-edit model.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.cd_4.Director.desktop</launchable>
+  <url type="homepage">https://github.com/cd-4/director</url>
+  <url type="bugtracker">https://github.com/cd-4/director/issues</url>
+  <developer id="io.github.cd_4">
+    <name>cd-4</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-05"/>
+  </releases>
+</component>

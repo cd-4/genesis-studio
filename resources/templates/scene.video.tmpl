@@ -1,0 +1,36 @@
+{{! Main video prompt. Variables: vibe, cast[], location, scene, dialogue[], performances[] }}
+VIBE:
+{{vibe}}
+
+CHARACTERS:
+{{#cast}}
+- {{name}}{{#outfit}} (wearing: {{outfit}}){{/outfit}}: {{description}}{{#refIndex}} Their character sheet is reference image {{refIndex}}; match their appearance exactly.{{/refIndex}}
+{{/cast}}
+{{^cast}}
+(no named characters)
+{{/cast}}
+
+SETTING:
+{{#location}}
+{{name}}: {{description}}{{#refIndices}} See reference image(s) {{refIndices}}.{{/refIndices}}
+{{/location}}
+{{^location}}
+(unspecified)
+{{/location}}
+
+SCENE:
+{{scene}}
+{{#hasDialogue}}
+
+DIALOGUE:
+{{#dialogue}}
+{{character}}: "{{line}}"
+{{/dialogue}}
+{{/hasDialogue}}
+{{#hasPerformances}}
+
+PERFORMANCE:
+{{#performances}}
+- {{character}} should match the body motion, timing and facial expressions of {{source}}.
+{{/performances}}
+{{/hasPerformances}}

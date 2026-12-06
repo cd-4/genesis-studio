@@ -1,0 +1,133 @@
+name: Release
+
+# Builds installable packages for Linux (AppImage), macOS (.dmg) and Windows (.zip) when a
+# version tag is pushed, and attaches them to a draft GitHub release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  QT_VERSION: "6.8.3"
+  # LGPL builds of ffmpeg/ffprobe bundled next to the app (Linux and Windows).
+  FFMPEG_LINUX: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-linux64-lgpl-7.1.tar.xz
+  FFMPEG_WINDOWS: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-lgpl-7.1.zip
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04 # older glibc = wider AppImage compatibility
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          modules: qtmultimedia
+          cache: true
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-dev libsecret-1-dev libpulse-dev libfuse2 libxcb-cursor0
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDIRECTOR_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build --parallel
+          DESTDIR=$PWD/AppDir cmake --install build
+      - name: Bundle ffmpeg
+        run: |
+          curl -L -o ffmpeg.tar.xz "$FFMPEG_LINUX"
+          mkdir ffmpeg && tar -xf ffmpeg.tar.xz -C ffmpeg --strip-components=1
+          cp ffmpeg/bin/ffmpeg ffmpeg/bin/ffprobe AppDir/usr/bin/
+          mkdir -p AppDir/usr/share/licenses/ffmpeg && cp ffmpeg/LICENSE.txt AppDir/usr/share/licenses/ffmpeg/ || true
+      - name: AppImage
+        env:
+          QML_SOURCES_PATHS: ${{ github.workspace }}/qml
+          EXTRA_QT_MODULES: multimedia;quick;quickcontrols2
+        run: |
+          curl -L -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -L -o linuxdeploy-plugin-qt https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy linuxdeploy-plugin-qt
+          ./linuxdeploy --appdir AppDir --plugin qt --output appimage \
+            --desktop-file AppDir/usr/share/applications/io.github.cd_4.Director.desktop \
+            --icon-file packaging/linux/io.github.cd_4.Director.png
+          mv Director*.AppImage Director-${{ github.ref_name }}-linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: Director-*.AppImage
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          modules: qtmultimedia
+          cache: true
+      - run: brew install ninja
+      - name: Build (universal)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDIRECTOR_BUILD_TESTS=OFF \
+            "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+          cmake --build build --parallel
+      - name: Deploy and package
+        run: |
+          macdeployqt build/Director.app -qmldir=qml -always-overwrite
+          # Ad-hoc signature so the bundle runs; set up a Developer ID + notarization for public releases.
+          codesign --force --deep --sign - build/Director.app
+          hdiutil create -volname Director -srcfolder build/Director.app -ov -format UDZO Director-${{ github.ref_name }}-macos.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: Director-*.dmg
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+      - run: choco install -y ninja
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDIRECTOR_BUILD_TESTS=OFF
+          cmake --build build --parallel
+      - name: Deploy
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Director | Out-Null
+          Copy-Item build/Director.exe dist/Director/
+          windeployqt --release --qmldir qml dist/Director/Director.exe
+          Invoke-WebRequest $env:FFMPEG_WINDOWS -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg
+          $bin = Get-ChildItem -Recurse ffmpeg -Filter ffmpeg.exe | Select-Object -First 1
+          Copy-Item (Join-Path $bin.DirectoryName "ffmpeg.exe") dist/Director/
+          Copy-Item (Join-Path $bin.DirectoryName "ffprobe.exe") dist/Director/
+          Copy-Item LICENSE dist/Director/LICENSE.txt
+          Compress-Archive dist/Director "Director-${{ github.ref_name }}-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Director-*.zip
+
+  publish:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: dist/*

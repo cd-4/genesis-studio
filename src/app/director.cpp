@@ -1,0 +1,1815 @@
+// SPDX-License-Identifier: MIT
+#include "director.h"
+
+#include "../chat/chatsession.h"
+#include "../core/jsonio.h"
+#include "../core/project.h"
+#include "../jobs/job.h"
+#include "../jobs/jobqueue.h"
+#include "../media/graybox.h"
+#include "../media/mediaservice.h"
+#include "../prompt/mentionresolver.h"
+#include "../prompt/promptcomposer.h"
+#include "../prompt/templatestore.h"
+#include "../providers/provider.h"
+#include "../providers/providerregistry.h"
+#include "../secrets/secretstore.h"
+
+#include <QAudioInput>
+#include <QCryptographicHash>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QMediaCaptureSession>
+#include <QMediaFormat>
+#include <QMediaRecorder>
+#include <QNetworkAccessManager>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QUrl>
+#include <QUuid>
+
+namespace director {
+
+namespace {
+const QString kSlug = QStringLiteral("slug");
+const QString kName = QStringLiteral("name");
+
+QVariantList toVariantList(const QList<QJsonObject> &list)
+{
+    QVariantList out;
+    out.reserve(list.size());
+    for (const auto &o : list)
+        out << o.toVariantMap();
+    return out;
+}
+
+// Copies the listed keys from `fields` into `obj`.
+void merge(QJsonObject &obj, const QVariantMap &fields, const QStringList &allowed)
+{
+    for (auto it = fields.cbegin(); it != fields.cend(); ++it)
+        if (allowed.contains(it.key()))
+            obj.insert(it.key(), QJsonValue::fromVariant(it.value()));
+}
+
+QJsonObject fn(const QString &name, const QString &description, const QJsonObject &properties,
+               const QStringList &required = {})
+{
+    return {{QStringLiteral("type"), QStringLiteral("function")},
+            {QStringLiteral("function"),
+             QJsonObject{{QStringLiteral("name"), name},
+                         {QStringLiteral("description"), description},
+                         {QStringLiteral("parameters"),
+                          QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                                      {QStringLiteral("properties"), properties},
+                                      {QStringLiteral("required"), QJsonArray::fromStringList(required)}}}}}};
+}
+
+QJsonObject str(const QString &description)
+{
+    return {{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), description}};
+}
+
+const QStringList kPaidTools{QStringLiteral("generate_character_sheet"), QStringLiteral("generate_outfit_sheet"),
+                             QStringLiteral("generate_location_image"), QStringLiteral("generate_take")};
+} // namespace
+
+Director::Director(const QString &configDir, QObject *parent)
+    : QObject(parent)
+    , m_configDir(configDir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) : configDir)
+    , m_nam(new QNetworkAccessManager(this))
+    , m_secrets(new SecretStore(this))
+    , m_media(new MediaService(this))
+    , m_registry(new ProviderRegistry(m_nam, m_secrets, m_media, this))
+    , m_jobs(new JobQueue(m_registry, this))
+    , m_project(new Project(this))
+    , m_templates(new TemplateStore)
+    , m_chat(new ChatSession(m_registry, this))
+{
+    QDir().mkpath(m_configDir);
+    m_templates->setUserDir(m_configDir);
+    m_registry->load(QDir(m_configDir).filePath(QStringLiteral("providers.json")));
+
+    connect(m_project, &Project::changed, this, [this] {
+        ++m_revision;
+        emit projectChanged();
+    });
+    connect(m_jobs, &JobQueue::jobsChanged, this, &Director::jobsChanged);
+    connect(m_jobs, &JobQueue::jobFinished, this, &Director::onJobFinished);
+    connect(m_registry, &ProviderRegistry::changed, this, [this] {
+        ++m_providersRevision;
+        emit providersChanged();
+    });
+    connect(m_registry, &ProviderRegistry::message, this, [this](const QString &m) { emit toast(m, QStringLiteral("warning")); });
+    connect(m_secrets, &SecretStore::loaded, this, [this] {
+        ++m_providersRevision;
+        emit providersChanged();
+        m_registry->refreshAll();
+    });
+    connect(m_secrets, &SecretStore::error, this, [this](const QString &m) { emit toast(m, QStringLiteral("error")); });
+    m_secrets->load(m_registry->keyNames());
+
+    m_chat->setTools(chatTools());
+    m_chat->setNeedsConfirmation([](const QString &name) { return kPaidTools.contains(name); });
+    m_chat->setToolHandler([this](const QString &name, const QJsonObject &args) { return runTool(name, args); });
+    m_chat->setSystemPrompt([this] {
+        PromptComposer composer(*m_project, *m_templates);
+        return composer.chatSystemPrompt(m_project->scene(m_currentScene).value(QStringLiteral("title")).toString());
+    });
+    connect(m_chat, &ChatSession::changed, this, &Director::chatChanged);
+}
+
+Director::~Director()
+{
+    m_chat->stop();
+    delete m_templates;
+}
+
+// ===================================================================== properties
+
+bool Director::projectOpen() const { return m_project->isOpen(); }
+QString Director::projectName() const { return m_project->name(); }
+QString Director::projectPath() const { return m_project->root(); }
+QVariantMap Director::meta() const { return m_project->meta().toVariantMap(); }
+QVariantMap Director::vibe() const { return m_project->vibe().toVariantMap(); }
+QVariantList Director::characters() const { return toVariantList(m_project->characters()); }
+QVariantList Director::locations() const { return toVariantList(m_project->locations()); }
+QVariantList Director::performances() const { return toVariantList(m_project->performances()); }
+QVariantList Director::scenes() const { return toVariantList(m_project->scenes()); }
+
+QStringList Director::recentProjects() const
+{
+    QStringList out;
+    for (const QString &p : QSettings().value(QStringLiteral("recentProjects")).toStringList())
+        if (QFileInfo::exists(QDir(p).filePath(QLatin1String(Project::MetaFile))))
+            out << p;
+    return out;
+}
+
+QVariantList Director::jobs() const
+{
+    QVariantList out;
+    for (Job *j : m_jobs->jobs()) {
+        auto m = j->toJson().toVariantMap();
+        m.remove(QStringLiteral("request")); // can be large (prompt text is kept below)
+        m.insert(QStringLiteral("prompt"), j->prompt().left(2000));
+        m.insert(QStringLiteral("capability"), j->capability());
+        m.insert(QStringLiteral("active"), j->isActive());
+        out << m;
+    }
+    return out;
+}
+
+int Director::activeJobs() const { return m_jobs->activeCount(); }
+
+QVariantList Director::providers() const
+{
+    QVariantList out;
+    for (Provider *p : m_registry->providers()) {
+        QVariantList models;
+        for (const auto &m : p->models())
+            models << m.toJson().toVariantMap();
+        out << QVariantMap{{QStringLiteral("id"), p->id()},
+                           {kName, p->name()},
+                           {QStringLiteral("description"), p->description()},
+                           {QStringLiteral("keyUrl"), p->keyUrl()},
+                           {QStringLiteral("needsKey"), p->needsKey()},
+                           {QStringLiteral("hasKey"), m_secrets->has(p->keyName())},
+                           {QStringLiteral("keyFromEnv"), !qgetenv(SecretStore::envName(p->keyName()).toUtf8().constData()).isEmpty()},
+                           {QStringLiteral("ready"), p->ready()},
+                           {QStringLiteral("custom"), qobject_cast<OpenAICompatProvider *>(p) != nullptr},
+                           {QStringLiteral("models"), models}};
+    }
+    return out;
+}
+
+QVariantList Director::models() const
+{
+    QVariantList out;
+    for (const auto &m : m_registry->models())
+        out << m.toJson().toVariantMap();
+    return out;
+}
+
+QVariantList Director::chatMessages() const
+{
+    QVariantList out;
+    for (const auto &v : m_chat->messages()) {
+        const auto m = v.toObject();
+        const QString role = m.value(QStringLiteral("role")).toString();
+        QVariantMap d{{QStringLiteral("role"), role}, {QStringLiteral("text"), m.value(QStringLiteral("content")).toString()}};
+        if (role == QLatin1String("assistant")) {
+            QVariantList calls;
+            for (const auto &c : m.value(QStringLiteral("tool_calls")).toArray()) {
+                const auto f = c.toObject().value(QStringLiteral("function")).toObject();
+                calls << QVariantMap{{QStringLiteral("id"), c.toObject().value(QStringLiteral("id")).toString()},
+                                     {kName, f.value(kName).toString()},
+                                     {QStringLiteral("args"), f.value(QStringLiteral("arguments")).toString()}};
+            }
+            d.insert(QStringLiteral("toolCalls"), calls);
+        } else if (role == QLatin1String("tool")) {
+            d.insert(kName, m.value(kName).toString());
+        }
+        out << d;
+    }
+    return out;
+}
+
+QString Director::chatStreaming() const { return m_chat->streamingText(); }
+bool Director::chatBusy() const { return m_chat->busy(); }
+QString Director::chatError() const { return m_chat->lastError(); }
+
+QVariantList Director::chatPending() const
+{
+    QVariantList out;
+    for (const auto &c : m_chat->pendingCalls()) {
+        const auto f = c.toObject().value(QStringLiteral("function")).toObject();
+        const auto args = QJsonDocument::fromJson(f.value(QStringLiteral("arguments")).toString().toUtf8());
+        out << QVariantMap{{QStringLiteral("id"), c.toObject().value(QStringLiteral("id")).toString()},
+                           {kName, f.value(kName).toString()},
+                           {QStringLiteral("args"), QString::fromUtf8(args.toJson(QJsonDocument::Indented)).trimmed()}};
+    }
+    return out;
+}
+
+void Director::setCurrentScene(const QString &s)
+{
+    if (s == m_currentScene)
+        return;
+    m_currentScene = s;
+    emit currentSceneChanged();
+}
+
+bool Director::ffmpegAvailable() const { return MediaService::available(); }
+QString Director::version() const { return QStringLiteral(DIRECTOR_VERSION); }
+QString Director::keyStorage() const { return m_secrets->backendName(); }
+QStringList Director::capabilities() const { return Cap::all(); }
+
+QVariantList Director::vibePresets() const
+{
+    auto p = [](const char *n, const char *t) { return QVariantMap{{QStringLiteral("name"), QLatin1String(n)}, {QStringLiteral("text"), QLatin1String(t)}}; };
+    return {
+        p("Noir", "1940s film noir. High-contrast black and white, hard low-key lighting, venetian-blind shadows, rain-slicked streets, cigarette smoke, Dutch angles, 35mm film grain."),
+        p("Cartoony", "Bright, bouncy 2D cartoon. Thick clean outlines, flat saturated colors, squash-and-stretch animation, exaggerated expressions, simple painted backgrounds."),
+        p("Anime", "Cel-shaded Japanese anime. Crisp line art, expressive eyes, painterly skies, dramatic speed lines and lens flares, vibrant but soft color palette."),
+        p("Claymation", "Stop-motion claymation. Handmade plasticine characters with visible fingerprints, miniature practical sets, slightly choppy 12 fps motion, warm tabletop lighting."),
+        p("Documentary", "Naturalistic handheld documentary. Available light, muted realistic colors, shallow depth of field, observational framing, subtle camera shake."),
+        p("Retro VHS", "1980s home video. VHS tape artifacts, chromatic bleeding, soft focus, timestamp-era camcorder look, saturated neon and warm tungsten light."),
+        p("Storybook", "Watercolor children's storybook. Soft washes, visible paper texture, gentle pastel palette, rounded friendly character designs, calm camera moves."),
+        p("Cyberpunk", "Neon cyberpunk night. Rain, holographic signage, teal and magenta lighting, dense vertical city, reflective surfaces, anamorphic lens flares."),
+    };
+}
+
+QVariantList Director::outfitPresets() const
+{
+    auto p = [](const char *n, const char *t) { return QVariantMap{{QStringLiteral("name"), QLatin1String(n)}, {QStringLiteral("prompt"), QLatin1String(t)}}; };
+    return {
+        p("Sunny Day Attire", "Light summer clothes: short-sleeved shirt or sundress, shorts or light trousers, sneakers or sandals, sunglasses pushed up on the head."),
+        p("Courtroom Attire", "Formal courtroom outfit: tailored dark suit or skirt suit, crisp white shirt, conservative tie or scarf, polished dress shoes."),
+        p("Snow Attire", "Heavy winter gear: insulated parka with hood, knit hat, scarf, thick gloves, snow pants and waterproof boots."),
+        p("Rain Gear", "Rain outfit: hooded raincoat, waterproof boots, carrying a closed umbrella."),
+        p("Evening Formal", "Black-tie evening wear: tuxedo or elegant floor-length gown, formal shoes, understated jewelry."),
+        p("Sleepwear", "Comfortable pajamas, a robe and slippers."),
+        p("Workout", "Athletic wear: moisture-wicking top, track pants or leggings, running shoes, sweatband."),
+    };
+}
+
+void Director::setError(const QString &e)
+{
+    m_lastError = e;
+    emit lastErrorChanged();
+    if (!e.isEmpty())
+        emit toast(e, QStringLiteral("error"));
+}
+
+QString Director::pathFromUrl(const QString &url) const
+{
+    if (url.startsWith(QLatin1String("file:")))
+        return QUrl(url).toLocalFile();
+    return url;
+}
+
+QString Director::localPath(const QString &url) const { return pathFromUrl(url); }
+
+QString Director::url(const QString &relOrAbs) const
+{
+    if (relOrAbs.isEmpty())
+        return {};
+    return QUrl::fromLocalFile(m_project->abs(relOrAbs)).toString();
+}
+
+// ===================================================================== project
+
+void Director::addRecent(const QString &path)
+{
+    QSettings s;
+    QStringList list = s.value(QStringLiteral("recentProjects")).toStringList();
+    list.removeAll(path);
+    list.prepend(path);
+    while (list.size() > 12)
+        list.removeLast();
+    s.setValue(QStringLiteral("recentProjects"), list);
+    emit recentProjectsChanged();
+}
+
+void Director::forgetRecent(const QString &path)
+{
+    QSettings s;
+    QStringList list = s.value(QStringLiteral("recentProjects")).toStringList();
+    list.removeAll(path);
+    s.setValue(QStringLiteral("recentProjects"), list);
+    emit recentProjectsChanged();
+}
+
+bool Director::newProject(const QString &folder, const QString &name)
+{
+    QString dir = pathFromUrl(folder);
+    if (dir.isEmpty()) {
+        setError(tr("Choose a folder for the project."));
+        return false;
+    }
+    // Picking an existing parent folder creates a subfolder named after the project.
+    if (QFileInfo(dir).isDir() && !QDir(dir).isEmpty() && !name.trimmed().isEmpty())
+        dir = QDir(dir).filePath(name.trimmed());
+    QString err;
+    if (!m_project->create(dir, name.trimmed(), &err)) {
+        setError(err);
+        return false;
+    }
+    openedProject();
+    return true;
+}
+
+bool Director::openProject(const QString &folder)
+{
+    QString dir = pathFromUrl(folder);
+    if (QFileInfo(dir).isFile())
+        dir = QFileInfo(dir).absolutePath();
+    QString err;
+    if (!m_project->open(dir, &err)) {
+        setError(err);
+        return false;
+    }
+    openedProject();
+    return true;
+}
+
+void Director::openedProject()
+{
+    const QString root = m_project->root();
+    m_templates->setProjectRoot(root);
+    m_jobs->setStore(QDir(root).filePath(QStringLiteral(".director/jobs.json")),
+                     QDir(root).filePath(QStringLiteral(".director/downloads")));
+    m_chat->setHistoryFile(QDir(root).filePath(QStringLiteral("chat/history.jsonl")));
+    QString chatModel = defaultModel(Cap::Chat);
+    m_chat->setModel(chatModel);
+    m_currentScene.clear();
+    addRecent(root);
+    setError({});
+    ++m_revision;
+    emit projectChanged();
+    emit currentSceneChanged();
+}
+
+void Director::closeProject()
+{
+    m_chat->setHistoryFile({});
+    m_jobs->setStore({}, {});
+    m_templates->setProjectRoot({});
+    m_project->close();
+}
+
+QString Director::thumbnail(const QString &videoRel, int)
+{
+    if (videoRel.isEmpty() || !m_project->isOpen())
+        return {};
+    const QString abs = m_project->abs(videoRel);
+    const QFileInfo fi(abs);
+    if (!fi.exists())
+        return {};
+    const QByteArray key = QCryptographicHash::hash((abs + QString::number(fi.lastModified().toMSecsSinceEpoch())).toUtf8(),
+                                                    QCryptographicHash::Md5).toHex();
+    const QString out = m_project->abs(QStringLiteral(".director/thumbs/%1.png").arg(QString::fromLatin1(key)));
+    if (QFileInfo::exists(out))
+        return QUrl::fromLocalFile(out).toString();
+    if (m_thumbPending.contains(out) || m_thumbFailed.contains(out) || !MediaService::available())
+        return {};
+    m_thumbPending.insert(out);
+    MediaTask *t = m_media->run({QStringLiteral("-ss"), QStringLiteral("0.4"), QStringLiteral("-i"), abs,
+                                 QStringLiteral("-frames:v"), QStringLiteral("1"), QStringLiteral("-vf"), QStringLiteral("scale=480:-2"), out},
+                                out);
+    connect(t, &MediaTask::finished, this, [this, t, out, abs](bool ok, const QString &) {
+        t->deleteLater();
+        m_thumbPending.remove(out);
+        if (!ok && !QFileInfo::exists(out)) {
+            // Very short clips have no frame at 0.4 s: try the first frame once, asynchronously.
+            MediaTask *retry = m_media->run({QStringLiteral("-i"), abs, QStringLiteral("-frames:v"), QStringLiteral("1"),
+                                             QStringLiteral("-vf"), QStringLiteral("scale=480:-2"), out}, out);
+            m_thumbPending.insert(out);
+            connect(retry, &MediaTask::finished, this, [this, retry, out](bool ok2, const QString &) {
+                retry->deleteLater();
+                m_thumbPending.remove(out);
+                if (!ok2)
+                    m_thumbFailed.insert(out); // never retried: avoids an endless ffmpeg loop
+                ++m_thumbRevision;
+                emit thumbnailsChanged();
+            });
+            return;
+        }
+        ++m_thumbRevision;
+        emit thumbnailsChanged();
+    });
+    return {};
+}
+
+QVariantMap Director::probe(const QString &rel) const
+{
+    return m_media->probe(m_project->abs(rel)).toJson().toVariantMap();
+}
+
+void Director::revealInFileManager(const QString &rel) const
+{
+    const QString abs = rel.isEmpty() ? m_project->root() : m_project->abs(rel);
+    const QFileInfo fi(abs);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(fi.isDir() ? abs : fi.absolutePath()));
+}
+
+void Director::setProjectSetting(const QString &key, const QVariant &value)
+{
+    if (!m_project->isOpen() || key == QLatin1String("schemaVersion") || key == QLatin1String("defaults"))
+        return;
+    auto meta = m_project->meta();
+    meta.insert(key, QJsonValue::fromVariant(value));
+    m_project->setMeta(meta);
+}
+
+// ===================================================================== vibe
+
+void Director::setVibeText(const QString &text)
+{
+    auto v = m_project->vibe();
+    if (v.value(QStringLiteral("text")).toString() == text)
+        return;
+    v.insert(QStringLiteral("text"), text);
+    m_project->setVibe(v);
+}
+
+void Director::addVibeRef(const QString &fileUrl)
+{
+    const QString rel = m_project->importFile(pathFromUrl(fileUrl), QStringLiteral("vibe/refs"));
+    if (rel.isEmpty()) {
+        setError(m_project->lastError());
+        return;
+    }
+    auto v = m_project->vibe();
+    auto refs = v.value(QStringLiteral("refs")).toArray();
+    refs.append(rel);
+    v.insert(QStringLiteral("refs"), refs);
+    m_project->setVibe(v);
+}
+
+void Director::removeVibeRef(const QString &rel)
+{
+    auto v = m_project->vibe();
+    auto refs = toStringList(v.value(QStringLiteral("refs")).toArray());
+    if (refs.removeAll(rel) == 0)
+        return;
+    m_project->removeContained(rel);
+    v.insert(QStringLiteral("refs"), toJsonArray(refs));
+    m_project->setVibe(v);
+}
+
+// ===================================================================== models
+
+QString Director::resolveModel(const QString &capability, const QString &explicitKey) const
+{
+    return explicitKey.isEmpty() ? defaultModel(capability) : explicitKey;
+}
+
+ModelLimits Director::limitsFor(const QString &modelKey) const
+{
+    const ModelInfo m = m_registry->model(modelKey);
+    ModelLimits l;
+    l.maxRefImages = m.caps.isEmpty() ? 4 : m.maxRefImages;
+    l.acceptsRefVideo = m.acceptsRefVideo;
+    return l;
+}
+
+QVariantList Director::modelsFor(const QString &capability) const
+{
+    QVariantList out;
+    for (const auto &m : m_registry->modelsFor(capability)) {
+        auto v = m.toJson().toVariantMap();
+        const Provider *p = m_registry->provider(m.provider);
+        v.insert(QStringLiteral("ready"), p && p->ready());
+        v.insert(QStringLiteral("providerName"), p ? p->name() : m.provider);
+        out << v;
+    }
+    return out;
+}
+
+QVariantMap Director::modelInfo(const QString &key) const
+{
+    auto v = m_registry->model(key).toJson().toVariantMap();
+    const Provider *p = m_registry->provider(m_registry->model(key).provider);
+    v.insert(QStringLiteral("ready"), p && p->ready());
+    v.insert(QStringLiteral("providerName"), p ? p->name() : QString());
+    return v;
+}
+
+QString Director::defaultModel(const QString &capability) const
+{
+    if (m_project->isOpen()) {
+        const QString k = m_project->defaultModel(capability);
+        if (!k.isEmpty())
+            return k;
+    }
+    const QString app = QSettings().value(QStringLiteral("defaults/") + capability).toString();
+    if (!app.isEmpty())
+        return app;
+    return m_registry->suggest(capability);
+}
+
+void Director::setDefaultModel(const QString &capability, const QString &key, bool projectOnly)
+{
+    if (projectOnly && m_project->isOpen()) {
+        m_project->setDefaultModel(capability, key);
+    } else {
+        QSettings().setValue(QStringLiteral("defaults/") + capability, key);
+        if (m_project->isOpen() && !m_project->defaultModel(capability).isEmpty())
+            m_project->setDefaultModel(capability, QString());
+    }
+    if (capability == Cap::Chat)
+        m_chat->setModel(defaultModel(Cap::Chat));
+    ++m_providersRevision;
+    emit providersChanged();
+}
+
+QVariantList Director::voicesFor(const QString &modelKey) const
+{
+    const auto [pid, mid] = splitModelKey(modelKey);
+    const Provider *p = m_registry->provider(pid);
+    return p ? p->voices().toVariantList() : QVariantList();
+}
+
+void Director::setApiKey(const QString &providerId, const QString &key)
+{
+    Provider *p = m_registry->provider(providerId);
+    if (!p)
+        return;
+    m_secrets->set(p->keyName(), key);
+    ++m_providersRevision;
+    emit providersChanged();
+    p->refreshModels();
+    p->refreshVoices();
+}
+
+bool Director::hasApiKey(const QString &providerId) const
+{
+    const Provider *p = m_registry->provider(providerId);
+    return p && m_secrets->has(p->keyName());
+}
+
+void Director::refreshModels() { m_registry->refreshAll(); }
+
+bool Director::addCustomProvider(const QString &name, const QString &baseUrl, bool needsKey)
+{
+    OpenAICompatProvider::Config c;
+    c.name = name.trimmed();
+    c.baseUrl = baseUrl.trimmed();
+    c.needsKey = needsKey;
+    if (!m_registry->addCustomProvider(c)) {
+        setError(tr("Could not add the provider: check the name and base URL."));
+        return false;
+    }
+    m_secrets->load(m_registry->keyNames());
+    return true;
+}
+
+void Director::removeCustomProvider(const QString &id)
+{
+    for (Job *j : m_jobs->jobs())
+        if (j->provider == id && j->isActive())
+            m_jobs->cancel(j->id);
+    m_registry->removeCustomProvider(id);
+}
+
+bool Director::addCustomModel(const QString &providerId, const QString &modelId, const QStringList &caps,
+                              int maxRefImages, bool acceptsRefVideo)
+{
+    ModelInfo m;
+    m.provider = providerId;
+    m.id = modelId.trimmed();
+    m.name = m.id;
+    m.caps = caps;
+    m.maxRefImages = maxRefImages;
+    m.acceptsRefVideo = acceptsRefVideo;
+    m.custom = true;
+    if (!m_registry->addCustomModel(providerId, m)) {
+        setError(tr("Could not add the model."));
+        return false;
+    }
+    return true;
+}
+
+void Director::removeCustomModel(const QString &providerId, const QString &modelId)
+{
+    m_registry->removeCustomModel(providerId, modelId);
+}
+
+// ===================================================================== templates
+
+QStringList Director::templateNames() const { return TemplateStore::builtInNames(); }
+QString Director::templateText(const QString &name) const { return m_templates->load(name); }
+QString Director::templateSource(const QString &name) const { return m_templates->source(name); }
+
+bool Director::saveTemplate(const QString &name, const QString &text, bool perProject)
+{
+    const bool ok = m_templates->saveOverride(name, text, perProject);
+    if (!ok)
+        setError(tr("Could not save the template."));
+    else
+        emit toast(tr("Template saved."), QStringLiteral("info"));
+    ++m_revision;
+    emit projectChanged();
+    return ok;
+}
+
+void Director::resetTemplate(const QString &name, bool perProject)
+{
+    m_templates->resetOverride(name, perProject);
+    ++m_revision;
+    emit projectChanged();
+}
+
+// ===================================================================== generation plumbing
+
+QVariantMap Director::bundleToVariant(const PromptBundle &b, const QString &modelKey) const
+{
+    QVariantList refs;
+    for (int i = 0; i < b.refs.size(); ++i)
+        refs << QVariantMap{{QStringLiteral("index"), i + 1},
+                            {QStringLiteral("path"), b.refs[i].path},
+                            {QStringLiteral("url"), url(b.refs[i].path)},
+                            {QStringLiteral("role"), b.refs[i].role},
+                            {QStringLiteral("label"), b.refs[i].label}};
+    auto out = b.toJson().toVariantMap();
+    out.insert(QStringLiteral("refs"), refs);
+    out.insert(QStringLiteral("refVideoUrl"), url(b.refVideo));
+    out.insert(QStringLiteral("model"), modelKey);
+    out.insert(QStringLiteral("modelInfo"), modelInfo(modelKey));
+    return out;
+}
+
+QString Director::submit(const QString &modelKey, const QString &capability, const QString &label,
+                         const PromptBundle &bundle, const QJsonObject &params, const QJsonObject &target)
+{
+    if (!m_project->isOpen()) {
+        setError(tr("Open a project first."));
+        return {};
+    }
+    const auto [pid, mid] = splitModelKey(modelKey);
+    Provider *p = m_registry->provider(pid);
+    if (!p || mid.isEmpty()) {
+        setError(tr("Choose a model for %1 first (Preferences → Default models).").arg(capability));
+        return {};
+    }
+    if (!p->ready()) {
+        setError(tr("Add an API key for %1 in Preferences → Providers.").arg(p->name()));
+        return {};
+    }
+    auto *job = new Job();
+    job->provider = pid;
+    job->model = mid;
+    job->label = label;
+    // Only files inside the project are ever uploaded: project JSON may come from someone else.
+    QJsonArray refs;
+    for (const auto &r : bundle.refs) {
+        const QString path = m_project->containedAbs(r.path);
+        if (path.isEmpty())
+            emit toast(tr("Skipped reference outside the project: %1").arg(r.path), QStringLiteral("warning"));
+        else
+            refs.append(path);
+    }
+    const QString refVideo = m_project->containedAbs(bundle.refVideo);
+    if (!bundle.refVideo.isEmpty() && refVideo.isEmpty()) {
+        delete job;
+        setError(tr("The reference video is outside the project folder."));
+        return {};
+    }
+    job->request = {{QStringLiteral("capability"), capability},
+                    {QStringLiteral("prompt"), bundle.text},
+                    {QStringLiteral("refs"), refs},
+                    {QStringLiteral("refVideo"), refVideo},
+                    {QStringLiteral("refVideoRole"), bundle.refVideoRole},
+                    {QStringLiteral("params"), params},
+                    {QStringLiteral("bundle"), bundle.toJson()}};
+    job->target = target;
+    const QString id = m_jobs->submit(job);
+    emit toast(tr("Started: %1").arg(label), QStringLiteral("info"));
+    return id;
+}
+
+QString Director::appendHistory(QJsonObject &obj, const QString &srcAbs, const QString &relDir, bool setAsSheet)
+{
+    const QString rel = m_project->importFile(srcAbs, relDir, true);
+    if (rel.isEmpty())
+        return {};
+    auto history = obj.value(QStringLiteral("history")).toArray();
+    history.append(rel);
+    obj.insert(QStringLiteral("history"), history);
+    if (setAsSheet || obj.value(QStringLiteral("sheet")).toString().isEmpty())
+        obj.insert(QStringLiteral("sheet"), rel);
+    return rel;
+}
+
+void Director::onJobFinished(Job *job)
+{
+    emit jobCompleted(job->id, job->status() == Job::Status::Succeeded);
+    if (job->status() == Job::Status::Failed) {
+        emit toast(tr("%1 failed: %2").arg(job->label, job->error()), QStringLiteral("error"));
+        return;
+    }
+    if (job->status() != Job::Status::Succeeded || !m_project->isOpen())
+        return;
+    // Only apply results that belong to the open project.
+    if (m_project->containedAbs(job->outputDir).isEmpty())
+        return;
+    const auto t = job->target;
+    const QString type = t.value(QStringLiteral("type")).toString();
+    const QStringList outputs = job->outputs();
+    const QString first = outputs.value(0);
+
+    if (type == QLatin1String("transcribe")) {
+        emit transcriptionReady(t.value(QStringLiteral("field")).toString(), job->result().value(QStringLiteral("text")).toString());
+        return;
+    }
+    if (first.isEmpty()) {
+        emit toast(tr("%1 finished without a file.").arg(job->label), QStringLiteral("warning"));
+        return;
+    }
+    if (type == QLatin1String("characterSheet")) {
+        const QString c = t.value(QStringLiteral("character")).toString();
+        auto ch = m_project->character(c);
+        if (ch.isEmpty())
+            return;
+        for (const QString &o : outputs)
+            appendHistory(ch, o, QStringLiteral("characters/%1/history").arg(c), false);
+        m_project->saveCharacter(ch);
+    } else if (type == QLatin1String("outfitSheet")) {
+        const QString c = t.value(QStringLiteral("character")).toString();
+        const QString o = t.value(QStringLiteral("outfit")).toString();
+        auto of = m_project->outfit(c, o);
+        if (of.isEmpty())
+            return;
+        for (const QString &out : outputs)
+            appendHistory(of, out, QStringLiteral("characters/%1/outfits/%2/history").arg(c, o), false);
+        m_project->saveOutfit(c, of);
+    } else if (type == QLatin1String("locationRef")) {
+        const QString l = t.value(QStringLiteral("location")).toString();
+        auto loc = m_project->location(l);
+        if (loc.isEmpty())
+            return;
+        auto refs = loc.value(QStringLiteral("refs")).toArray();
+        for (const QString &out : outputs) {
+            const QString rel = m_project->importFile(out, QStringLiteral("locations/%1/refs").arg(l), true);
+            if (!rel.isEmpty())
+                refs.append(rel);
+        }
+        loc.insert(QStringLiteral("refs"), refs);
+        m_project->saveLocation(loc);
+    } else if (type == QLatin1String("take")) {
+        const QString scene = t.value(QStringLiteral("scene")).toString();
+        if (m_project->scene(scene).isEmpty())
+            return;
+        const ProbeInfo info = m_media->probe(first);
+        const QJsonObject bundle = job->request.value(QStringLiteral("bundle")).toObject();
+        QJsonObject sidecar{{QStringLiteral("prompt"), bundle},
+                            {QStringLiteral("provider"), job->provider},
+                            {QStringLiteral("model"), job->model},
+                            {QStringLiteral("capability"), job->capability()},
+                            {QStringLiteral("params"), job->params()},
+                            {QStringLiteral("jobId"), job->id},
+                            {QStringLiteral("parentTake"), t.value(QStringLiteral("parentTake"))},
+                            {QStringLiteral("edit"), t.value(QStringLiteral("edit"))},
+                            {QStringLiteral("duration"), info.duration},
+                            {QStringLiteral("width"), info.width},
+                            {QStringLiteral("height"), info.height},
+                            {QStringLiteral("in"), 0.0},
+                            {QStringLiteral("out"), -1.0}};
+        const QString id = m_project->addTake(scene, first, sidecar);
+        if (!id.isEmpty() && t.value(QStringLiteral("select")).toBool(true)) {
+            auto s = m_project->scene(scene);
+            s.insert(QStringLiteral("selectedTake"), id);
+            m_project->saveScene(s);
+        }
+    } else if (type == QLatin1String("voice")) {
+        const QString scene = t.value(QStringLiteral("scene")).toString();
+        const int index = t.value(QStringLiteral("index")).toInt(-1);
+        auto s = m_project->scene(scene);
+        auto dialogue = s.value(QStringLiteral("dialogue")).toArray();
+        if (index < 0 || index >= dialogue.size())
+            return;
+        const QString rel = m_project->importFile(first, QStringLiteral("audio/voice"), true,
+                                                  QStringLiteral("%1-line-%2").arg(scene).arg(index + 1));
+        auto line = dialogue[index].toObject();
+        line.insert(QStringLiteral("audio"), rel);
+        dialogue[index] = line;
+        s.insert(QStringLiteral("dialogue"), dialogue);
+        m_project->saveScene(s);
+    }
+    emit toast(tr("Finished: %1").arg(job->label), QStringLiteral("success"));
+}
+
+// ===================================================================== characters
+
+QString Director::addCharacter(const QString &name)
+{
+    if (name.trimmed().isEmpty())
+        return {};
+    return m_project->addCharacter(name.trimmed());
+}
+
+void Director::updateCharacter(const QString &slug, const QVariantMap &fields)
+{
+    auto c = m_project->character(slug);
+    if (c.isEmpty())
+        return;
+    merge(c, fields, {kName, QStringLiteral("description"), QStringLiteral("aliases"), QStringLiteral("voice"), QStringLiteral("notes")});
+    m_project->saveCharacter(c);
+}
+
+void Director::removeCharacter(const QString &slug) { m_project->removeCharacter(slug); }
+
+QVariantMap Director::composeCharacterSheet(const QString &slug, const QString &modelKey)
+{
+    const QString key = resolveModel(Cap::Image, modelKey);
+    PromptComposer composer(*m_project, *m_templates);
+    return bundleToVariant(composer.composeCharacterSheet(slug, limitsFor(key)), key);
+}
+
+QString Director::generateCharacterSheet(const QString &slug, const QString &modelKey, const QString &promptOverride)
+{
+    const QString key = resolveModel(Cap::Image, modelKey);
+    PromptComposer composer(*m_project, *m_templates);
+    PromptBundle b = composer.composeCharacterSheet(slug, limitsFor(key));
+    if (!promptOverride.trimmed().isEmpty())
+        b.text = promptOverride;
+    const QString name = m_project->character(slug).value(kName).toString();
+    return submit(key, b.refs.isEmpty() ? Cap::Image : Cap::ImageEdit, tr("Character sheet: %1").arg(name), b,
+                  {{QStringLiteral("aspectRatio"), QStringLiteral("16:9")}},
+                  {{QStringLiteral("type"), QStringLiteral("characterSheet")}, {QStringLiteral("character"), slug}});
+}
+
+void Director::setCharacterSheet(const QString &slug, const QString &rel)
+{
+    auto c = m_project->character(slug);
+    if (c.isEmpty())
+        return;
+    c.insert(QStringLiteral("sheet"), rel);
+    m_project->saveCharacter(c);
+}
+
+void Director::importCharacterSheet(const QString &slug, const QString &fileUrl)
+{
+    auto c = m_project->character(slug);
+    if (c.isEmpty())
+        return;
+    const QString rel = m_project->importFile(pathFromUrl(fileUrl), QStringLiteral("characters/%1/history").arg(slug));
+    if (rel.isEmpty()) {
+        setError(m_project->lastError());
+        return;
+    }
+    auto history = c.value(QStringLiteral("history")).toArray();
+    history.append(rel);
+    c.insert(QStringLiteral("history"), history);
+    c.insert(QStringLiteral("sheet"), rel);
+    m_project->saveCharacter(c);
+}
+
+void Director::addCharacterInspiration(const QString &slug, const QString &fileUrl)
+{
+    auto c = m_project->character(slug);
+    if (c.isEmpty())
+        return;
+    const QString rel = m_project->importFile(pathFromUrl(fileUrl), QStringLiteral("characters/%1/inspiration").arg(slug));
+    if (rel.isEmpty())
+        return;
+    auto insp = c.value(QStringLiteral("inspiration")).toArray();
+    insp.append(rel);
+    c.insert(QStringLiteral("inspiration"), insp);
+    m_project->saveCharacter(c);
+}
+
+void Director::removeCharacterImage(const QString &slug, const QString &rel)
+{
+    auto c = m_project->character(slug);
+    if (c.isEmpty())
+        return;
+    if (!toStringList(c.value(QStringLiteral("history")).toArray()).contains(rel)
+        && !toStringList(c.value(QStringLiteral("inspiration")).toArray()).contains(rel))
+        return;
+    for (const char *k : {"history", "inspiration"}) {
+        auto list = toStringList(c.value(QLatin1String(k)).toArray());
+        list.removeAll(rel);
+        c.insert(QLatin1String(k), toJsonArray(list));
+    }
+    if (c.value(QStringLiteral("sheet")).toString() == rel) {
+        const auto h = c.value(QStringLiteral("history")).toArray();
+        c.insert(QStringLiteral("sheet"), h.isEmpty() ? QString() : h.last().toString());
+    }
+    m_project->removeContained(rel);
+    m_project->saveCharacter(c);
+}
+
+QString Director::addOutfit(const QString &character, const QString &name, const QString &prompt)
+{
+    if (name.trimmed().isEmpty())
+        return {};
+    return m_project->addOutfit(character, name.trimmed(), prompt);
+}
+
+void Director::updateOutfit(const QString &character, const QString &slug, const QVariantMap &fields)
+{
+    auto o = m_project->outfit(character, slug);
+    if (o.isEmpty())
+        return;
+    merge(o, fields, {kName, QStringLiteral("prompt")});
+    m_project->saveOutfit(character, o);
+}
+
+void Director::removeOutfit(const QString &character, const QString &slug) { m_project->removeOutfit(character, slug); }
+
+QVariantMap Director::composeOutfitSheet(const QString &character, const QString &outfit, const QString &modelKey)
+{
+    const QString key = resolveModel(Cap::ImageEdit, modelKey);
+    PromptComposer composer(*m_project, *m_templates);
+    return bundleToVariant(composer.composeOutfit(character, outfit, limitsFor(key)), key);
+}
+
+QString Director::generateOutfitSheet(const QString &character, const QString &outfit, const QString &modelKey,
+                                      const QString &promptOverride)
+{
+    const QString key = resolveModel(Cap::ImageEdit, modelKey);
+    PromptComposer composer(*m_project, *m_templates);
+    PromptBundle b = composer.composeOutfit(character, outfit, limitsFor(key));
+    if (b.refs.isEmpty()) {
+        setError(tr("Give the character a base sheet first: outfits are edits of it."));
+        return {};
+    }
+    if (!promptOverride.trimmed().isEmpty())
+        b.text = promptOverride;
+    const QString label = tr("Outfit: %1 – %2").arg(m_project->character(character).value(kName).toString(),
+                                                     m_project->outfit(character, outfit).value(kName).toString());
+    return submit(key, Cap::ImageEdit, label, b, {{QStringLiteral("aspectRatio"), QStringLiteral("16:9")}},
+                  {{QStringLiteral("type"), QStringLiteral("outfitSheet")}, {QStringLiteral("character"), character}, {QStringLiteral("outfit"), outfit}});
+}
+
+void Director::setOutfitSheet(const QString &character, const QString &outfit, const QString &rel)
+{
+    auto o = m_project->outfit(character, outfit);
+    if (o.isEmpty())
+        return;
+    o.insert(QStringLiteral("sheet"), rel);
+    m_project->saveOutfit(character, o);
+}
+
+void Director::importOutfitSheet(const QString &character, const QString &outfit, const QString &fileUrl)
+{
+    auto o = m_project->outfit(character, outfit);
+    if (o.isEmpty())
+        return;
+    const QString rel = m_project->importFile(pathFromUrl(fileUrl), QStringLiteral("characters/%1/outfits/%2/history").arg(character, outfit));
+    if (rel.isEmpty()) {
+        setError(m_project->lastError());
+        return;
+    }
+    auto history = o.value(QStringLiteral("history")).toArray();
+    history.append(rel);
+    o.insert(QStringLiteral("history"), history);
+    o.insert(QStringLiteral("sheet"), rel);
+    m_project->saveOutfit(character, o);
+}
+
+void Director::removeOutfitImage(const QString &character, const QString &outfit, const QString &rel)
+{
+    auto o = m_project->outfit(character, outfit);
+    if (o.isEmpty())
+        return;
+    auto list = toStringList(o.value(QStringLiteral("history")).toArray());
+    if (list.removeAll(rel) == 0)
+        return;
+    o.insert(QStringLiteral("history"), toJsonArray(list));
+    if (o.value(QStringLiteral("sheet")).toString() == rel)
+        o.insert(QStringLiteral("sheet"), list.isEmpty() ? QString() : list.last());
+    m_project->removeContained(rel);
+    m_project->saveOutfit(character, o);
+}
+
+// ===================================================================== locations
+
+QString Director::addLocation(const QString &name)
+{
+    if (name.trimmed().isEmpty())
+        return {};
+    return m_project->addLocation(name.trimmed());
+}
+
+void Director::updateLocation(const QString &slug, const QVariantMap &fields)
+{
+    auto l = m_project->location(slug);
+    if (l.isEmpty())
+        return;
+    merge(l, fields, {kName, QStringLiteral("description")});
+    m_project->saveLocation(l);
+}
+
+void Director::removeLocation(const QString &slug) { m_project->removeLocation(slug); }
+
+QVariantMap Director::composeLocationImage(const QString &slug, const QString &modelKey)
+{
+    const QString key = resolveModel(Cap::Image, modelKey);
+    PromptComposer composer(*m_project, *m_templates);
+    return bundleToVariant(composer.composeLocation(slug, limitsFor(key)), key);
+}
+
+QString Director::generateLocationImage(const QString &slug, const QString &modelKey, const QString &promptOverride)
+{
+    const QString key = resolveModel(Cap::Image, modelKey);
+    PromptComposer composer(*m_project, *m_templates);
+    PromptBundle b = composer.composeLocation(slug, limitsFor(key));
+    if (!promptOverride.trimmed().isEmpty())
+        b.text = promptOverride;
+    return submit(key, b.refs.isEmpty() ? Cap::Image : Cap::ImageEdit,
+                  tr("Location: %1").arg(m_project->location(slug).value(kName).toString()), b,
+                  {{QStringLiteral("aspectRatio"), m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9"))}},
+                  {{QStringLiteral("type"), QStringLiteral("locationRef")}, {QStringLiteral("location"), slug}});
+}
+
+void Director::importLocationRef(const QString &slug, const QString &fileUrl)
+{
+    auto l = m_project->location(slug);
+    if (l.isEmpty())
+        return;
+    const QString rel = m_project->importFile(pathFromUrl(fileUrl), QStringLiteral("locations/%1/refs").arg(slug));
+    if (rel.isEmpty()) {
+        setError(m_project->lastError());
+        return;
+    }
+    auto refs = l.value(QStringLiteral("refs")).toArray();
+    refs.append(rel);
+    l.insert(QStringLiteral("refs"), refs);
+    m_project->saveLocation(l);
+}
+
+void Director::removeLocationRef(const QString &slug, const QString &rel)
+{
+    auto l = m_project->location(slug);
+    if (l.isEmpty())
+        return;
+    auto refs = toStringList(l.value(QStringLiteral("refs")).toArray());
+    if (refs.removeAll(rel) == 0)
+        return;
+    l.insert(QStringLiteral("refs"), toJsonArray(refs));
+    m_project->removeContained(rel);
+    m_project->saveLocation(l);
+}
+
+// ===================================================================== performances
+
+QString Director::addPerformance(const QString &name, const QString &fileUrl)
+{
+    const QString path = pathFromUrl(fileUrl);
+    const QString n = name.trimmed().isEmpty() ? QFileInfo(path).completeBaseName() : name.trimmed();
+    const QString slug = m_project->addPerformance(n, path);
+    if (slug.isEmpty()) {
+        setError(m_project->lastError());
+        return {};
+    }
+    auto p = m_project->performance(slug);
+    const ProbeInfo info = m_media->probe(m_project->abs(p.value(QStringLiteral("video")).toString()));
+    p.insert(QStringLiteral("duration"), info.duration);
+    m_project->savePerformance(p);
+    // Recordings made in-app live in .director/recordings; drop the temporary copy.
+    const QString contained = m_project->containedAbs(path);
+    if (!contained.isEmpty() && m_project->rel(contained).startsWith(QLatin1String(".director/recordings/")))
+        QFile::remove(contained);
+    return slug;
+}
+
+QString Director::newRecordingPath() const
+{
+    const QString rel = m_project->newFilePath(QStringLiteral(".director/recordings"), QStringLiteral("mp4"));
+    return QUrl::fromLocalFile(m_project->abs(rel)).toString();
+}
+
+void Director::updatePerformance(const QString &slug, const QVariantMap &fields)
+{
+    auto p = m_project->performance(slug);
+    if (p.isEmpty())
+        return;
+    merge(p, fields, {kName, QStringLiteral("in"), QStringLiteral("out"), QStringLiteral("character"), QStringLiteral("notes")});
+    m_project->savePerformance(p);
+}
+
+void Director::removePerformance(const QString &slug) { m_project->removePerformance(slug); }
+
+void Director::extractPerformanceFrames(const QString &slug, int count)
+{
+    auto p = m_project->performance(slug);
+    if (p.isEmpty())
+        return;
+    const QString outRel = QStringLiteral("performances/%1/frames").arg(slug);
+    QDir(m_project->abs(outRel)).removeRecursively();
+    MediaTask *t = m_media->extractFrames(m_project->abs(p.value(QStringLiteral("video")).toString()), count,
+                                          p.value(QStringLiteral("in")).toDouble(), p.value(QStringLiteral("out")).toDouble(-1),
+                                          m_project->abs(outRel));
+    const QString root = m_project->root();
+    connect(t, &MediaTask::finished, this, [this, t, slug, outRel, root](bool ok, const QString &err) {
+        t->deleteLater();
+        if (m_project->root() != root)
+            return;
+        if (!ok) {
+            setError(tr("Could not extract frames: %1").arg(err));
+            return;
+        }
+        auto perf = m_project->performance(slug);
+        QJsonArray frames;
+        for (const QString &f : QDir(m_project->abs(outRel)).entryList({QStringLiteral("*.png")}, QDir::Files, QDir::Name))
+            frames.append(outRel + QLatin1Char('/') + f);
+        perf.insert(QStringLiteral("frames"), frames);
+        m_project->savePerformance(perf);
+        emit toast(tr("Extracted %1 pose frames.").arg(frames.size()), QStringLiteral("success"));
+    });
+}
+
+// ===================================================================== scenes
+
+QString Director::addScene(const QString &title)
+{
+    const QString t = title.trimmed().isEmpty() ? tr("Scene %1").arg(m_project->scenes().size() + 1) : title.trimmed();
+    return m_project->addScene(t);
+}
+
+void Director::updateScene(const QString &slug, const QVariantMap &fields)
+{
+    auto s = m_project->scene(slug);
+    if (s.isEmpty())
+        return;
+    merge(s, fields, {QStringLiteral("title"), QStringLiteral("description"), QStringLiteral("cast"), QStringLiteral("location"),
+                      QStringLiteral("performances"), QStringLiteral("dialogue"), QStringLiteral("model"), QStringLiteral("params"),
+                      QStringLiteral("vibeExtra"), QStringLiteral("template"), QStringLiteral("notes")});
+    m_project->saveScene(s);
+}
+
+void Director::removeScene(const QString &slug)
+{
+    if (m_currentScene == slug)
+        setCurrentScene({});
+    m_project->removeScene(slug);
+}
+
+void Director::moveScene(const QString &slug, int index) { m_project->moveScene(slug, index); }
+
+QVariantList Director::mentionSuggestions(const QString &prefix) const
+{
+    const QString p = prefix.startsWith(QLatin1Char('@')) ? prefix.mid(1).toLower() : prefix.toLower();
+    QVariantList out;
+    for (const auto &c : m_project->characters()) {
+        const QString slug = c.value(kSlug).toString();
+        const QString name = c.value(kName).toString();
+        const QString tag = QString(name).remove(QLatin1Char(' '));
+        if (p.isEmpty() || slug.startsWith(p) || name.toLower().startsWith(p) || tag.toLower().startsWith(p)) {
+            out << QVariantMap{{QStringLiteral("label"), name}, {QStringLiteral("insert"), QLatin1Char('@') + tag}, {QStringLiteral("sheet"), url(c.value(QStringLiteral("sheet")).toString())}};
+            for (const auto &ov : c.value(QStringLiteral("outfits")).toArray()) {
+                const auto o = ov.toObject();
+                out << QVariantMap{{QStringLiteral("label"), QStringLiteral("%1 · %2").arg(name, o.value(kName).toString())},
+                                   {QStringLiteral("insert"), QStringLiteral("@%1:%2").arg(tag, o.value(kSlug).toString())},
+                                   {QStringLiteral("sheet"), url(o.value(QStringLiteral("sheet")).toString())}};
+            }
+        }
+    }
+    return out;
+}
+
+QVariantList Director::resolveCast(const QString &scene) const
+{
+    PromptComposer composer(*m_project, *m_templates);
+    return composer.resolveCast(m_project->scene(scene)).toVariantList();
+}
+
+QVariantMap Director::composeScene(const QString &scene, const QString &modelKey)
+{
+    const auto s = m_project->scene(scene);
+    const QString key = resolveModel(Cap::Video, modelKey.isEmpty() ? s.value(QStringLiteral("model")).toString() : modelKey);
+    PromptComposer composer(*m_project, *m_templates);
+    return bundleToVariant(composer.composeScene(s, limitsFor(key)), key);
+}
+
+QString Director::generateTake(const QString &scene, const QString &modelKey, const QString &promptOverride)
+{
+    const auto s = m_project->scene(scene);
+    if (s.isEmpty())
+        return {};
+    const QString key = resolveModel(Cap::Video, modelKey.isEmpty() ? s.value(QStringLiteral("model")).toString() : modelKey);
+    PromptComposer composer(*m_project, *m_templates);
+    PromptBundle b = composer.composeScene(s, limitsFor(key));
+    if (!promptOverride.trimmed().isEmpty())
+        b.text = promptOverride;
+    const ModelInfo m = m_registry->model(key);
+    QString cap = Cap::Video;
+    if (!m.has(Cap::Video) && m.has(Cap::MotionRef))
+        cap = Cap::MotionRef;
+    if (cap == Cap::MotionRef && b.refVideo.isEmpty()) {
+        setError(tr("%1 needs a performance video: add one to the scene.").arg(m.name.isEmpty() ? m.id : m.name));
+        return {};
+    }
+    QJsonObject params = s.value(QStringLiteral("params")).toObject();
+    if (!params.contains(QStringLiteral("aspectRatio")))
+        params.insert(QStringLiteral("aspectRatio"), m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9")));
+    return submit(key, cap, tr("Take: %1").arg(s.value(QStringLiteral("title")).toString()), b, params,
+                  {{QStringLiteral("type"), QStringLiteral("take")}, {QStringLiteral("scene"), scene}});
+}
+
+void Director::selectTake(const QString &scene, const QString &take)
+{
+    auto s = m_project->scene(scene);
+    if (s.isEmpty())
+        return;
+    s.insert(QStringLiteral("selectedTake"), take);
+    m_project->saveScene(s);
+}
+
+void Director::removeTake(const QString &scene, const QString &take) { m_project->removeTake(scene, take); }
+
+void Director::importTake(const QString &scene, const QString &fileUrl)
+{
+    const QString path = pathFromUrl(fileUrl);
+    const QString tmp = QDir(m_project->abs(QStringLiteral(".director/import"))).filePath(QFileInfo(path).fileName());
+    QDir().mkpath(QFileInfo(tmp).absolutePath());
+    QFile::remove(tmp);
+    if (!QFile::copy(path, tmp)) {
+        setError(tr("Could not import %1").arg(path));
+        return;
+    }
+    const ProbeInfo info = m_media->probe(tmp);
+    m_project->addTake(scene, tmp, {{QStringLiteral("imported"), QFileInfo(path).fileName()},
+                                    {QStringLiteral("duration"), info.duration},
+                                    {QStringLiteral("width"), info.width},
+                                    {QStringLiteral("height"), info.height},
+                                    {QStringLiteral("in"), 0.0},
+                                    {QStringLiteral("out"), -1.0}});
+}
+
+void Director::updateTake(const QString &scene, const QString &take, const QVariantMap &fields)
+{
+    auto t = m_project->take(scene, take);
+    if (t.isEmpty())
+        return;
+    merge(t, fields, {QStringLiteral("in"), QStringLiteral("out"), QStringLiteral("notes"), QStringLiteral("rating")});
+    m_project->saveTake(scene, t);
+}
+
+QString Director::generateVoiceLine(const QString &scene, int dialogueIndex, const QString &modelKey)
+{
+    const auto s = m_project->scene(scene);
+    const auto line = s.value(QStringLiteral("dialogue")).toArray().at(dialogueIndex).toObject();
+    const QString text = line.value(QStringLiteral("line")).toString().trimmed();
+    if (text.isEmpty())
+        return {};
+    const auto ch = m_project->character(line.value(QStringLiteral("character")).toString());
+    const auto voice = ch.value(QStringLiteral("voice")).toObject();
+    const QString key = resolveModel(Cap::Voice, modelKey.isEmpty() ? voice.value(QStringLiteral("model")).toString() : modelKey);
+    PromptBundle b;
+    b.text = text;
+    return submit(key, Cap::Voice, tr("Voice: %1 – \"%2\"").arg(ch.value(kName).toString(), text.left(40)), b,
+                  {{QStringLiteral("text"), text}, {QStringLiteral("voiceId"), voice.value(QStringLiteral("id")).toString()}},
+                  {{QStringLiteral("type"), QStringLiteral("voice")}, {QStringLiteral("scene"), scene}, {QStringLiteral("index"), dialogueIndex}});
+}
+
+// ===================================================================== graybox
+
+QString Director::createEdit(const QString &scene, const QString &take)
+{
+    return m_project->addEdit(scene, take);
+}
+
+void Director::updateEdit(const QString &scene, const QString &edit, const QVariantMap &fields)
+{
+    auto e = m_project->edit(scene, edit);
+    if (e.isEmpty())
+        return;
+    merge(e, fields, {QStringLiteral("instruction"), QStringLiteral("tracks"), QStringLiteral("model")});
+    m_project->saveEdit(scene, e);
+}
+
+void Director::removeEdit(const QString &scene, const QString &edit) { m_project->removeEdit(scene, edit); }
+
+QVariantList Director::grayboxBoxesAt(const QVariantList &tracks, double t) const
+{
+    return Graybox::boxesAt(Graybox::tracksFromJson(QJsonArray::fromVariantList(tracks)), t).toVariantList();
+}
+
+QVariantList Director::grayboxSetKey(const QVariantList &tracks, const QString &trackId, double t,
+                                     double x, double y, double w, double h) const
+{
+    auto list = Graybox::tracksFromJson(QJsonArray::fromVariantList(tracks));
+    for (auto &tr : list)
+        if (tr.id == trackId)
+            Graybox::setKey(tr, t, QRectF(x, y, w, h));
+    return Graybox::tracksToJson(list).toVariantList();
+}
+
+QVariantList Director::grayboxRemoveKey(const QVariantList &tracks, const QString &trackId, double t) const
+{
+    auto list = Graybox::tracksFromJson(QJsonArray::fromVariantList(tracks));
+    for (auto &tr : list) {
+        if (tr.id != trackId || tr.keys.size() <= 1)
+            continue;
+        tr.keys.removeIf([t](const GrayKeyframe &k) { return std::abs(k.t - t) < 0.05; });
+    }
+    return Graybox::tracksToJson(list).toVariantList();
+}
+
+QVariantList Director::grayboxAddTrack(const QVariantList &tracks, const QString &mode, double t) const
+{
+    auto list = Graybox::tracksFromJson(QJsonArray::fromVariantList(tracks));
+    GrayTrack tr;
+    tr.id = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+    tr.mode = mode == QLatin1String("reveal") ? QStringLiteral("reveal") : QStringLiteral("cover");
+    tr.keys.append({t, QRectF(0.35, 0.3, 0.3, 0.4)});
+    list << tr;
+    return Graybox::tracksToJson(list).toVariantList();
+}
+
+QVariantMap Director::composeEdit(const QString &scene, const QString &edit, const QString &modelKey)
+{
+    const auto e = m_project->edit(scene, edit);
+    const QString key = resolveModel(Cap::VideoEdit, modelKey.isEmpty() ? e.value(QStringLiteral("model")).toString() : modelKey);
+    PromptComposer composer(*m_project, *m_templates);
+    return bundleToVariant(composer.composeGrayboxEdit(m_project->scene(scene), e, e.value(QStringLiteral("rendered")).toString(), limitsFor(key)), key);
+}
+
+void Director::renderEdit(const QString &scene, const QString &edit, bool submitAfter, const QString &modelKey,
+                          const QString &promptOverride)
+{
+    const auto e = m_project->edit(scene, edit);
+    const QString busyKey = scene + QLatin1Char('/') + edit;
+    if (e.isEmpty() || m_busyEdits.contains(busyKey))
+        return;
+    const auto take = m_project->take(scene, e.value(QStringLiteral("take")).toString());
+    const QString src = m_project->abs(take.value(QStringLiteral("video")).toString());
+    const auto tracks = Graybox::tracksFromJson(e.value(QStringLiteral("tracks")).toArray());
+    if (!QFileInfo::exists(src)) {
+        setError(tr("The take's video file is missing."));
+        return;
+    }
+    if (tracks.isEmpty()) {
+        setError(tr("Add at least one graybox first."));
+        return;
+    }
+    const QString rel = QStringLiteral("scenes/%1/edits/%2.masked.mp4").arg(scene, edit);
+    m_project->removeContained(rel);
+    m_busyEdits.insert(busyKey, 0.0);
+    emit busyEditsChanged();
+    MediaTask *t = m_media->renderGraybox(src, tracks, m_project->abs(rel));
+    connect(t, &MediaTask::progressChanged, this, [this, busyKey](double p) {
+        m_busyEdits.insert(busyKey, p);
+        emit busyEditsChanged();
+    });
+    const QString root = m_project->root();
+    connect(t, &MediaTask::finished, this, [this, t, scene, edit, rel, submitAfter, modelKey, promptOverride, busyKey, root](bool ok, const QString &err) {
+        t->deleteLater();
+        m_busyEdits.remove(busyKey);
+        emit busyEditsChanged();
+        if (m_project->root() != root)
+            return; // the project was closed or switched while rendering
+        if (!ok) {
+            setError(tr("Graybox render failed: %1").arg(err));
+            return;
+        }
+        auto e = m_project->edit(scene, edit);
+        e.insert(QStringLiteral("rendered"), rel);
+        m_project->saveEdit(scene, e);
+        if (!submitAfter) {
+            emit toast(tr("Graybox video rendered."), QStringLiteral("success"));
+            return;
+        }
+        const QString key = resolveModel(Cap::VideoEdit, modelKey.isEmpty() ? e.value(QStringLiteral("model")).toString() : modelKey);
+        PromptComposer composer(*m_project, *m_templates);
+        PromptBundle b = composer.composeGrayboxEdit(m_project->scene(scene), e, rel, limitsFor(key));
+        if (!promptOverride.trimmed().isEmpty())
+            b.text = promptOverride;
+        submit(key, Cap::VideoEdit, tr("Graybox edit: %1").arg(m_project->scene(scene).value(QStringLiteral("title")).toString()), b,
+               {{QStringLiteral("aspectRatio"), m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9"))}},
+               {{QStringLiteral("type"), QStringLiteral("take")}, {QStringLiteral("scene"), scene},
+                {QStringLiteral("parentTake"), e.value(QStringLiteral("take"))}, {QStringLiteral("edit"), edit}});
+    });
+}
+
+// ===================================================================== timeline
+
+QVariantList Director::timeline() const
+{
+    QVariantList out;
+    double start = 0;
+    for (const auto &s : m_project->scenes()) {
+        const QString slug = s.value(kSlug).toString();
+        const auto take = m_project->take(slug, s.value(QStringLiteral("selectedTake")).toString());
+        const QString video = take.value(QStringLiteral("video")).toString();
+        double dur = take.value(QStringLiteral("duration")).toDouble();
+        const double in = take.value(QStringLiteral("in")).toDouble();
+        double outPt = take.value(QStringLiteral("out")).toDouble(-1);
+        if (outPt <= in || (dur > 0 && outPt > dur))
+            outPt = dur;
+        const double len = video.isEmpty() ? 0 : std::max(0.0, outPt - in);
+        QVariantList voice;
+        for (const auto &dv : s.value(QStringLiteral("dialogue")).toArray()) {
+            const auto d = dv.toObject();
+            if (!d.value(QStringLiteral("audio")).toString().isEmpty())
+                voice << QVariantMap{{QStringLiteral("path"), d.value(QStringLiteral("audio")).toString()},
+                                     {QStringLiteral("start"), start + d.value(QStringLiteral("offset")).toDouble()},
+                                     {QStringLiteral("line"), d.value(QStringLiteral("line")).toString()}};
+        }
+        out << QVariantMap{{QStringLiteral("scene"), slug},
+                           {QStringLiteral("title"), s.value(QStringLiteral("title")).toString()},
+                           {QStringLiteral("take"), take.value(QStringLiteral("id")).toString()},
+                           {QStringLiteral("video"), video},
+                           {QStringLiteral("in"), in},
+                           {QStringLiteral("out"), outPt},
+                           {QStringLiteral("start"), start},
+                           {QStringLiteral("length"), len},
+                           {QStringLiteral("voice"), voice}};
+        start += len;
+    }
+    return out;
+}
+
+void Director::exportTimeline(const QString &fileUrl)
+{
+    if (m_exportTask)
+        return;
+    QString dst = pathFromUrl(fileUrl);
+    if (QFileInfo(dst).suffix().isEmpty())
+        dst += QStringLiteral(".mp4");
+    QJsonArray clips, voice;
+    for (const auto &v : timeline()) {
+        const auto m = v.toMap();
+        if (m.value(QStringLiteral("video")).toString().isEmpty())
+            continue;
+        clips.append(QJsonObject{{QStringLiteral("path"), m_project->abs(m.value(QStringLiteral("video")).toString())},
+                                 {QStringLiteral("in"), m.value(QStringLiteral("in")).toDouble()},
+                                 {QStringLiteral("out"), m.value(QStringLiteral("out")).toDouble()}});
+        for (const auto &vv : m.value(QStringLiteral("voice")).toList()) {
+            const auto vm = vv.toMap();
+            voice.append(QJsonObject{{QStringLiteral("path"), m_project->abs(vm.value(QStringLiteral("path")).toString())},
+                                     {QStringLiteral("start"), vm.value(QStringLiteral("start")).toDouble()}});
+        }
+    }
+    const QString ar = m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9"));
+    const QSize size = ar == QLatin1String("9:16") ? QSize(720, 1280) : ar == QLatin1String("1:1") ? QSize(1080, 1080) : QSize(1280, 720);
+    m_exportProgress = 0;
+    m_exportTask = m_media->exportTimeline(clips, voice, dst, size.width(), size.height(), 24);
+    emit exportChanged();
+    connect(m_exportTask, &MediaTask::progressChanged, this, [this](double p) {
+        m_exportProgress = p;
+        emit exportChanged();
+    });
+    connect(m_exportTask, &MediaTask::finished, this, [this, dst](bool ok, const QString &err) {
+        m_exportTask->deleteLater();
+        m_exportTask = nullptr;
+        emit exportChanged();
+        if (ok)
+            emit toast(tr("Exported %1").arg(QFileInfo(dst).fileName()), QStringLiteral("success"));
+        else
+            setError(tr("Export failed: %1").arg(err));
+    });
+}
+
+void Director::cancelExport()
+{
+    if (m_exportTask)
+        m_exportTask->cancel();
+}
+
+// ===================================================================== jobs
+
+void Director::cancelJob(const QString &id) { m_jobs->cancel(id); }
+void Director::retryJob(const QString &id)
+{
+    // A retry re-uploads the job's inputs; refuse anything that points outside the project.
+    const Job *j = m_jobs->job(id);
+    if (!j || !m_project->isOpen())
+        return;
+    QStringList files = j->refs();
+    files << j->refVideo() << j->params().value(QStringLiteral("audioFile")).toString();
+    for (const QString &f : files) {
+        if (!f.isEmpty() && m_project->containedAbs(f).isEmpty()) {
+            setError(tr("This job refers to files outside the project, so it cannot be retried."));
+            return;
+        }
+    }
+    m_jobs->retry(id);
+}
+void Director::removeJob(const QString &id) { m_jobs->remove(id); }
+void Director::clearFinishedJobs() { m_jobs->clearFinished(); }
+
+// ===================================================================== chat
+
+void Director::chatSend(const QString &text)
+{
+    m_chat->setModel(defaultModel(Cap::Chat));
+    m_chat->send(text);
+}
+
+void Director::chatConfirm(const QString &callId, bool approve) { m_chat->confirm(callId, approve); }
+void Director::chatStop() { m_chat->stop(); }
+void Director::chatClear() { m_chat->clear(); }
+
+QJsonArray Director::chatTools()
+{
+    const QJsonObject castItem{{QStringLiteral("type"), QStringLiteral("object")},
+                               {QStringLiteral("properties"), QJsonObject{{QStringLiteral("character"), str(QStringLiteral("Character id"))},
+                                                                          {QStringLiteral("outfit"), str(QStringLiteral("Outfit id (optional)"))}}}};
+    const QJsonObject dialogueItem{{QStringLiteral("type"), QStringLiteral("object")},
+                                   {QStringLiteral("properties"), QJsonObject{{QStringLiteral("character"), str(QStringLiteral("Character id"))},
+                                                                              {QStringLiteral("line"), str(QStringLiteral("What they say"))}}}};
+    const QJsonObject aliases{{QStringLiteral("type"), QStringLiteral("array")}, {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}};
+    const QJsonObject cast{{QStringLiteral("type"), QStringLiteral("array")}, {QStringLiteral("items"), castItem}};
+    const QJsonObject dialogue{{QStringLiteral("type"), QStringLiteral("array")}, {QStringLiteral("items"), dialogueItem}};
+    return {
+        fn(QStringLiteral("get_project"), QStringLiteral("Returns the full project: vibe, characters, outfits, locations, scenes."), {}),
+        fn(QStringLiteral("set_vibe"), QStringLiteral("Replaces the project's vibe (visual style description injected into every prompt)."),
+           {{QStringLiteral("text"), str(QStringLiteral("The vibe description"))}}, {QStringLiteral("text")}),
+        fn(QStringLiteral("create_character"), QStringLiteral("Creates a character. Description should cover physical appearance and default clothing."),
+           {{kName, str(QStringLiteral("Display name"))}, {QStringLiteral("description"), str(QStringLiteral("Appearance"))}, {QStringLiteral("aliases"), aliases}},
+           {kName, QStringLiteral("description")}),
+        fn(QStringLiteral("update_character"), QStringLiteral("Updates a character's name, description or aliases."),
+           {{QStringLiteral("character"), str(QStringLiteral("Character id"))}, {kName, str(QString())}, {QStringLiteral("description"), str(QString())}, {QStringLiteral("aliases"), aliases}},
+           {QStringLiteral("character")}),
+        fn(QStringLiteral("add_outfit"), QStringLiteral("Adds an outfit variant to a character."),
+           {{QStringLiteral("character"), str(QStringLiteral("Character id"))}, {kName, str(QStringLiteral("Outfit name, e.g. Courtroom Attire"))}, {QStringLiteral("prompt"), str(QStringLiteral("What the outfit looks like"))}},
+           {QStringLiteral("character"), kName, QStringLiteral("prompt")}),
+        fn(QStringLiteral("create_location"), QStringLiteral("Creates a location (setting)."),
+           {{kName, str(QString())}, {QStringLiteral("description"), str(QStringLiteral("What the place looks like"))}}, {kName, QStringLiteral("description")}),
+        fn(QStringLiteral("update_location"), QStringLiteral("Updates a location."),
+           {{QStringLiteral("location"), str(QStringLiteral("Location id"))}, {kName, str(QString())}, {QStringLiteral("description"), str(QString())}}, {QStringLiteral("location")}),
+        fn(QStringLiteral("create_scene"), QStringLiteral("Creates a scene (one video clip)."),
+           {{QStringLiteral("title"), str(QString())}, {QStringLiteral("description"), str(QStringLiteral("What the camera sees, present tense"))},
+            {QStringLiteral("location"), str(QStringLiteral("Location id"))}, {QStringLiteral("cast"), cast}, {QStringLiteral("dialogue"), dialogue}},
+           {QStringLiteral("title"), QStringLiteral("description")}),
+        fn(QStringLiteral("update_scene"), QStringLiteral("Updates fields of a scene. Omitted fields are unchanged."),
+           {{QStringLiteral("scene"), str(QStringLiteral("Scene id"))}, {QStringLiteral("title"), str(QString())}, {QStringLiteral("description"), str(QString())},
+            {QStringLiteral("location"), str(QString())}, {QStringLiteral("cast"), cast}, {QStringLiteral("dialogue"), dialogue}},
+           {QStringLiteral("scene")}),
+        fn(QStringLiteral("preview_scene_prompt"), QStringLiteral("Returns the exact prompt and reference images that would be sent for a scene."),
+           {{QStringLiteral("scene"), str(QStringLiteral("Scene id"))}}, {QStringLiteral("scene")}),
+        fn(QStringLiteral("generate_character_sheet"), QStringLiteral("Generates a character style sheet image (costs money; the user confirms)."),
+           {{QStringLiteral("character"), str(QStringLiteral("Character id"))}}, {QStringLiteral("character")}),
+        fn(QStringLiteral("generate_outfit_sheet"), QStringLiteral("Generates an outfit variant of a character's sheet (costs money; the user confirms)."),
+           {{QStringLiteral("character"), str(QStringLiteral("Character id"))}, {QStringLiteral("outfit"), str(QStringLiteral("Outfit id"))}},
+           {QStringLiteral("character"), QStringLiteral("outfit")}),
+        fn(QStringLiteral("generate_location_image"), QStringLiteral("Generates a reference image for a location (costs money; the user confirms)."),
+           {{QStringLiteral("location"), str(QStringLiteral("Location id"))}}, {QStringLiteral("location")}),
+        fn(QStringLiteral("generate_take"), QStringLiteral("Generates a video take for a scene (costs money; the user confirms)."),
+           {{QStringLiteral("scene"), str(QStringLiteral("Scene id"))}}, {QStringLiteral("scene")}),
+    };
+}
+
+QJsonObject Director::runTool(const QString &name, const QJsonObject &args)
+{
+    auto ok = [](QJsonObject extra = {}) { extra.insert(QStringLiteral("ok"), true); return extra; };
+    auto err = [](const QString &m) { return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), m}}; };
+    if (!m_project->isOpen())
+        return err(QStringLiteral("No project is open."));
+    const MentionResolver resolver(m_project->characters());
+    auto charId = [&](const QString &v) {
+        if (!m_project->character(v).isEmpty())
+            return v;
+        return resolver.resolveCharacter(v);
+    };
+    auto locId = [&](const QString &v) {
+        if (v.isEmpty() || !m_project->location(v).isEmpty())
+            return v;
+        for (const auto &l : m_project->locations())
+            if (l.value(kName).toString().compare(v, Qt::CaseInsensitive) == 0)
+                return l.value(kSlug).toString();
+        return QString();
+    };
+    auto sceneId = [&](const QString &v) {
+        if (!m_project->scene(v).isEmpty())
+            return v;
+        for (const auto &s : m_project->scenes())
+            if (s.value(QStringLiteral("title")).toString().compare(v, Qt::CaseInsensitive) == 0)
+                return s.value(kSlug).toString();
+        return QString();
+    };
+    auto normCast = [&](const QJsonArray &in) {
+        QJsonArray out;
+        for (const auto &v : in) {
+            const auto o = v.toObject();
+            const QString c = charId(o.value(QStringLiteral("character")).toString());
+            if (c.isEmpty())
+                continue;
+            const QString outfit = o.value(QStringLiteral("outfit")).toString();
+            out.append(QJsonObject{{QStringLiteral("character"), c},
+                                   {QStringLiteral("outfit"), outfit.isEmpty() ? QString() : resolver.resolveOutfit(c, outfit)}});
+        }
+        return out;
+    };
+    auto normDialogue = [&](const QJsonArray &in) {
+        QJsonArray out;
+        for (const auto &v : in) {
+            const auto o = v.toObject();
+            out.append(QJsonObject{{QStringLiteral("character"), charId(o.value(QStringLiteral("character")).toString())},
+                                   {QStringLiteral("line"), o.value(QStringLiteral("line")).toString()}});
+        }
+        return out;
+    };
+
+    if (name == QLatin1String("get_project")) {
+        QJsonArray chars, locs, scenes;
+        for (const auto &c : m_project->characters()) {
+            QJsonArray outfits;
+            for (const auto &o : c.value(QStringLiteral("outfits")).toArray())
+                outfits.append(QJsonObject{{QStringLiteral("id"), o.toObject().value(kSlug)}, {kName, o.toObject().value(kName)}, {QStringLiteral("prompt"), o.toObject().value(QStringLiteral("prompt"))},
+                                           {QStringLiteral("hasSheet"), !o.toObject().value(QStringLiteral("sheet")).toString().isEmpty()}});
+            chars.append(QJsonObject{{QStringLiteral("id"), c.value(kSlug)}, {kName, c.value(kName)}, {QStringLiteral("description"), c.value(QStringLiteral("description"))},
+                                     {QStringLiteral("aliases"), c.value(QStringLiteral("aliases"))}, {QStringLiteral("hasSheet"), !c.value(QStringLiteral("sheet")).toString().isEmpty()},
+                                     {QStringLiteral("outfits"), outfits}});
+        }
+        for (const auto &l : m_project->locations())
+            locs.append(QJsonObject{{QStringLiteral("id"), l.value(kSlug)}, {kName, l.value(kName)}, {QStringLiteral("description"), l.value(QStringLiteral("description"))},
+                                    {QStringLiteral("images"), l.value(QStringLiteral("refs")).toArray().size()}});
+        for (const auto &s : m_project->scenes())
+            scenes.append(QJsonObject{{QStringLiteral("id"), s.value(kSlug)}, {QStringLiteral("title"), s.value(QStringLiteral("title"))},
+                                      {QStringLiteral("description"), s.value(QStringLiteral("description"))}, {QStringLiteral("location"), s.value(QStringLiteral("location"))},
+                                      {QStringLiteral("cast"), s.value(QStringLiteral("cast"))}, {QStringLiteral("dialogue"), s.value(QStringLiteral("dialogue"))},
+                                      {QStringLiteral("takes"), s.value(QStringLiteral("takes")).toArray().size()}});
+        return ok({{QStringLiteral("name"), m_project->name()}, {QStringLiteral("vibe"), m_project->vibe().value(QStringLiteral("text"))},
+                   {QStringLiteral("characters"), chars}, {QStringLiteral("locations"), locs}, {QStringLiteral("scenes"), scenes}});
+    }
+    if (name == QLatin1String("set_vibe")) {
+        setVibeText(args.value(QStringLiteral("text")).toString());
+        return ok();
+    }
+    if (name == QLatin1String("create_character")) {
+        const QString slug = addCharacter(args.value(kName).toString());
+        if (slug.isEmpty())
+            return err(QStringLiteral("A name is required."));
+        auto c = m_project->character(slug);
+        c.insert(QStringLiteral("description"), args.value(QStringLiteral("description")).toString());
+        if (args.contains(QStringLiteral("aliases")))
+            c.insert(QStringLiteral("aliases"), args.value(QStringLiteral("aliases")).toArray());
+        m_project->saveCharacter(c);
+        return ok({{QStringLiteral("id"), slug}});
+    }
+    if (name == QLatin1String("update_character")) {
+        const QString id = charId(args.value(QStringLiteral("character")).toString());
+        if (id.isEmpty())
+            return err(QStringLiteral("Unknown character."));
+        updateCharacter(id, args.toVariantMap());
+        return ok({{QStringLiteral("id"), id}});
+    }
+    if (name == QLatin1String("add_outfit")) {
+        const QString id = charId(args.value(QStringLiteral("character")).toString());
+        if (id.isEmpty())
+            return err(QStringLiteral("Unknown character."));
+        const QString o = addOutfit(id, args.value(kName).toString(), args.value(QStringLiteral("prompt")).toString());
+        return o.isEmpty() ? err(QStringLiteral("Could not add the outfit.")) : ok({{QStringLiteral("id"), o}});
+    }
+    if (name == QLatin1String("create_location")) {
+        const QString slug = addLocation(args.value(kName).toString());
+        if (slug.isEmpty())
+            return err(QStringLiteral("A name is required."));
+        updateLocation(slug, {{QStringLiteral("description"), args.value(QStringLiteral("description")).toString()}});
+        return ok({{QStringLiteral("id"), slug}});
+    }
+    if (name == QLatin1String("update_location")) {
+        const QString id = locId(args.value(QStringLiteral("location")).toString());
+        if (id.isEmpty())
+            return err(QStringLiteral("Unknown location."));
+        updateLocation(id, args.toVariantMap());
+        return ok({{QStringLiteral("id"), id}});
+    }
+    if (name == QLatin1String("create_scene") || name == QLatin1String("update_scene")) {
+        QString slug;
+        if (name == QLatin1String("create_scene")) {
+            slug = addScene(args.value(QStringLiteral("title")).toString());
+        } else {
+            slug = sceneId(args.value(QStringLiteral("scene")).toString());
+            if (slug.isEmpty())
+                return err(QStringLiteral("Unknown scene."));
+        }
+        auto s = m_project->scene(slug);
+        if (args.contains(QStringLiteral("title")))
+            s.insert(QStringLiteral("title"), args.value(QStringLiteral("title")).toString());
+        if (args.contains(QStringLiteral("description")))
+            s.insert(QStringLiteral("description"), args.value(QStringLiteral("description")).toString());
+        if (args.contains(QStringLiteral("location")))
+            s.insert(QStringLiteral("location"), locId(args.value(QStringLiteral("location")).toString()));
+        if (args.contains(QStringLiteral("cast")))
+            s.insert(QStringLiteral("cast"), normCast(args.value(QStringLiteral("cast")).toArray()));
+        if (args.contains(QStringLiteral("dialogue")))
+            s.insert(QStringLiteral("dialogue"), normDialogue(args.value(QStringLiteral("dialogue")).toArray()));
+        m_project->saveScene(s);
+        setCurrentScene(slug);
+        return ok({{QStringLiteral("id"), slug}});
+    }
+    if (name == QLatin1String("preview_scene_prompt")) {
+        const QString id = sceneId(args.value(QStringLiteral("scene")).toString());
+        if (id.isEmpty())
+            return err(QStringLiteral("Unknown scene."));
+        const auto b = composeScene(id);
+        QJsonArray refs;
+        for (const auto &r : b.value(QStringLiteral("refs")).toList())
+            refs.append(r.toMap().value(QStringLiteral("label")).toString());
+        return ok({{QStringLiteral("prompt"), b.value(QStringLiteral("text")).toString()}, {QStringLiteral("referenceImages"), refs},
+                   {QStringLiteral("warnings"), QJsonArray::fromVariantList(b.value(QStringLiteral("warnings")).toList())}});
+    }
+    auto jobResult = [&](const QString &id) {
+        return id.isEmpty() ? err(m_lastError.isEmpty() ? QStringLiteral("Could not start the job.") : m_lastError)
+                            : ok({{QStringLiteral("jobId"), id}, {QStringLiteral("note"), QStringLiteral("Generation started; results appear in the project when done.")}});
+    };
+    if (name == QLatin1String("generate_character_sheet")) {
+        const QString id = charId(args.value(QStringLiteral("character")).toString());
+        return id.isEmpty() ? err(QStringLiteral("Unknown character.")) : jobResult(generateCharacterSheet(id));
+    }
+    if (name == QLatin1String("generate_outfit_sheet")) {
+        const QString c = charId(args.value(QStringLiteral("character")).toString());
+        const QString o = resolver.resolveOutfit(c, args.value(QStringLiteral("outfit")).toString());
+        return (c.isEmpty() || o.isEmpty()) ? err(QStringLiteral("Unknown character or outfit.")) : jobResult(generateOutfitSheet(c, o));
+    }
+    if (name == QLatin1String("generate_location_image")) {
+        const QString id = locId(args.value(QStringLiteral("location")).toString());
+        return id.isEmpty() ? err(QStringLiteral("Unknown location.")) : jobResult(generateLocationImage(id));
+    }
+    if (name == QLatin1String("generate_take")) {
+        const QString id = sceneId(args.value(QStringLiteral("scene")).toString());
+        return id.isEmpty() ? err(QStringLiteral("Unknown scene.")) : jobResult(generateTake(id));
+    }
+    return err(QStringLiteral("Unknown tool %1").arg(name));
+}
+
+// ===================================================================== dictation
+
+void Director::startDictation(const QString &field)
+{
+    if (m_dictating)
+        return;
+    if (!m_recorder) {
+        m_captureSession = new QMediaCaptureSession(this);
+        m_audioInput = new QAudioInput(this);
+        m_recorder = new QMediaRecorder(this);
+        m_captureSession->setAudioInput(m_audioInput);
+        m_captureSession->setRecorder(m_recorder);
+        QMediaFormat format;
+        format.setFileFormat(QMediaFormat::Wave);
+        format.setAudioCodec(QMediaFormat::AudioCodec::Wave);
+        if (!format.isSupported(QMediaFormat::Encode)) {
+            format.setFileFormat(QMediaFormat::Mpeg4Audio);
+            format.setAudioCodec(QMediaFormat::AudioCodec::AAC);
+        }
+        m_recorder->setMediaFormat(format);
+        m_recorder->setQuality(QMediaRecorder::HighQuality);
+        connect(m_recorder, &QMediaRecorder::errorOccurred, this, [this](QMediaRecorder::Error, const QString &msg) {
+            m_dictating = false;
+            m_dictationField.clear(); // so the following StoppedState does not submit anything
+            emit dictationChanged();
+            setError(tr("Microphone: %1").arg(msg));
+        });
+        connect(m_recorder, &QMediaRecorder::recorderStateChanged, this, [this](QMediaRecorder::RecorderState st) {
+            if (st != QMediaRecorder::StoppedState || m_dictationField.isEmpty())
+                return;
+            const QString file = m_recorder->actualLocation().toLocalFile();
+            const QString field = m_dictationField;
+            m_dictationField.clear();
+            m_dictating = false;
+            emit dictationChanged();
+            if (!QFileInfo::exists(file)) {
+                setError(tr("Nothing was recorded."));
+                return;
+            }
+            PromptBundle b;
+            submit(defaultModel(Cap::Stt), Cap::Stt, tr("Dictation"), b, {{QStringLiteral("audioFile"), file}},
+                   {{QStringLiteral("type"), QStringLiteral("transcribe")}, {QStringLiteral("field"), field}});
+        });
+    }
+    const QString dir = m_project->isOpen() ? m_project->abs(QStringLiteral(".director/dictation"))
+                                            : QDir::temp().filePath(QStringLiteral("director-dictation"));
+    QDir().mkpath(dir);
+    m_recorder->setOutputLocation(QUrl::fromLocalFile(QDir(dir).filePath(timestampId())));
+    m_dictationField = field;
+    m_dictating = true;
+    m_recorder->record();
+    emit dictationChanged();
+}
+
+void Director::stopDictation()
+{
+    if (m_recorder && m_dictating)
+        m_recorder->stop();
+}
+
+} // namespace director
