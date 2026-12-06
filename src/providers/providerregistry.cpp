@@ -7,6 +7,7 @@
 #include "googleprovider.h"
 #include "mockprovider.h"
 #include "openrouterprovider.h"
+#include "runwareprovider.h"
 #include "runwayprovider.h"
 #include "xaiprovider.h"
 
@@ -22,8 +23,18 @@ ProviderRegistry::ProviderRegistry(QNetworkAccessManager *nam, SecretStore *secr
     add(new OpenRouterProvider(nam, secrets, this));
     add(new GoogleProvider(nam, secrets, this));
     add(new XaiProvider(nam, secrets, this));
+    add(new RunwareProvider(nam, secrets, this));
     add(new RunwayProvider(nam, secrets, this));
     add(new ElevenLabsProvider(nam, secrets, this));
+    McpProvider::Config artlist;
+    artlist.id = QStringLiteral("artlist");
+    artlist.name = QStringLiteral("Artlist (MCP)");
+    artlist.url = QStringLiteral("https://mcp.artlist.io/mcp");
+    artlist.description = tr("Artlist's AI image, video and voiceover generation through its hosted MCP server. "
+                             "Sign in with your Artlist account; generations use your Artlist credits.");
+    artlist.clientMetadataUrl = QStringLiteral("https://cd-4.github.io/director/oauth/client-metadata.json");
+    artlist.builtIn = true;
+    add(new McpProvider(artlist, nam, secrets, this));
     add(new MockProvider(nam, secrets, media, this));
 }
 
@@ -33,6 +44,8 @@ void ProviderRegistry::add(Provider *p)
     connect(p, &Provider::modelsChanged, this, &ProviderRegistry::changed);
     connect(p, &Provider::voicesChanged, this, &ProviderRegistry::changed);
     connect(p, &Provider::message, this, &ProviderRegistry::message);
+    if (auto *m = qobject_cast<McpProvider *>(p))
+        connect(m, &McpProvider::authChanged, this, &ProviderRegistry::changed);
 }
 
 void ProviderRegistry::load(const QString &configPath)
@@ -43,6 +56,13 @@ void ProviderRegistry::load(const QString &configPath)
         const auto c = OpenAICompatProvider::Config::fromJson(v.toObject());
         if (!c.id.isEmpty() && !provider(c.id))
             add(new OpenAICompatProvider(c, m_nam, m_secrets, this));
+    }
+    for (const auto &v : cfg.value(QStringLiteral("mcpServers")).toArray()) {
+        auto c = McpProvider::Config::fromJson(v.toObject());
+        if (c.clientMetadataUrl.isEmpty())
+            c.clientMetadataUrl = QStringLiteral("https://cd-4.github.io/director/oauth/client-metadata.json");
+        if (!c.id.isEmpty() && !c.url.isEmpty() && !provider(c.id))
+            add(new McpProvider(c, m_nam, m_secrets, this));
     }
     const auto models = cfg.value(QStringLiteral("customModels")).toObject();
     for (auto it = models.begin(); it != models.end(); ++it) {
@@ -73,7 +93,12 @@ bool ProviderRegistry::save() const
             arr.append(m.toJson());
         models.insert(p->id(), arr);
     }
+    QJsonArray mcp;
+    for (auto *p : mcpProviders())
+        if (!p->config().builtIn)
+            mcp.append(p->config().toJson());
     return writeJsonObject(m_configPath, {{QStringLiteral("customProviders"), custom},
+                                          {QStringLiteral("mcpServers"), mcp},
                                           {QStringLiteral("customModels"), models}});
 }
 
@@ -175,6 +200,47 @@ QList<OpenAICompatProvider::Config> ProviderRegistry::customProviders() const
     for (auto *p : m_providers)
         if (auto *c = qobject_cast<OpenAICompatProvider *>(p))
             out << c->config();
+    return out;
+}
+
+bool ProviderRegistry::addMcpServer(const McpProvider::Config &config)
+{
+    McpProvider::Config c = config;
+    if (c.name.trimmed().isEmpty() || !QUrl(c.url).isValid() || !c.url.startsWith(QLatin1String("http")))
+        return false;
+    if (c.id.isEmpty())
+        c.id = uniqueSlug(c.name, [this](const QString &s) { return provider(s) != nullptr; });
+    if (provider(c.id))
+        return false;
+    if (c.clientMetadataUrl.isEmpty())
+        c.clientMetadataUrl = QStringLiteral("https://cd-4.github.io/director/oauth/client-metadata.json");
+    add(new McpProvider(c, m_nam, m_secrets, this));
+    save();
+    emit changed();
+    return true;
+}
+
+bool ProviderRegistry::removeMcpServer(const QString &id)
+{
+    for (int i = 0; i < m_providers.size(); ++i) {
+        auto *p = qobject_cast<McpProvider *>(m_providers[i]);
+        if (p && p->id() == id && !p->config().builtIn) {
+            m_providers.removeAt(i);
+            p->disconnect(this); // kept alive: in-flight callbacks may still reference it
+            save();
+            emit changed();
+            return true;
+        }
+    }
+    return false;
+}
+
+QList<McpProvider *> ProviderRegistry::mcpProviders() const
+{
+    QList<McpProvider *> out;
+    for (auto *p : m_providers)
+        if (auto *m = qobject_cast<McpProvider *>(p))
+            out << m;
     return out;
 }
 

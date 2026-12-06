@@ -56,7 +56,7 @@ Rectangle {
                 }
             }
             RowLayout {
-                AppButton { kind: "ghost"; text: qsTr("Preferences & API keys"); glyph: "⚙"; onClicked: root.openPreferences() }
+                AppButton { kind: "ghost"; text: qsTr("Preferences and API keys"); glyph: "⚙"; onClicked: root.openPreferences() }
                 Text {
                     visible: !App.ffmpegAvailable
                     text: qsTr("⚠ ffmpeg not found")

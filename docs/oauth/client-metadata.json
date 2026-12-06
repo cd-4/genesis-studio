@@ -1,0 +1,11 @@
+{
+  "client_id": "https://cd-4.github.io/director/oauth/client-metadata.json",
+  "client_name": "Director",
+  "client_uri": "https://github.com/cd-4/director",
+  "logo_uri": "https://raw.githubusercontent.com/cd-4/director/main/resources/icons/director.svg",
+  "redirect_uris": ["http://127.0.0.1:47863/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none",
+  "application_type": "native"
+}

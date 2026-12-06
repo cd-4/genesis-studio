@@ -27,7 +27,7 @@ Dialog {
             Layout.leftMargin: Theme.pad
             background: null
             Repeater {
-                model: [qsTr("Providers & keys"), qsTr("Default models"), qsTr("Prompt templates"), qsTr("About")]
+                model: [qsTr("Providers and keys"), qsTr("Default models"), qsTr("Prompt templates"), qsTr("About")]
                 delegate: TabButton {
                     required property string modelData
                     text: modelData
@@ -72,15 +72,73 @@ Dialog {
                             Layout.fillWidth: true
                             Rectangle { width: 10; height: 10; radius: 5; color: provCard.modelData.ready ? Theme.success : Theme.textFaint }
                             Text { text: provCard.modelData.name; color: Theme.text; font.pixelSize: Theme.fontLarge; font.weight: Font.DemiBold }
-                            Text { text: provCard.modelData.ready ? qsTr("ready") : qsTr("needs key"); color: provCard.modelData.ready ? Theme.success : Theme.textFaint; font.pixelSize: Theme.fontSmall }
+                            Text {
+                                text: provCard.modelData.ready ? qsTr("ready") : provCard.modelData.kind === "mcp" ? qsTr("needs sign-in") : qsTr("needs key")
+                                color: provCard.modelData.ready ? Theme.success : Theme.textFaint
+                                font.pixelSize: Theme.fontSmall
+                            }
                             Item { Layout.fillWidth: true }
                             AppButton { visible: provCard.modelData.keyUrl !== ""; compact: true; kind: "ghost"; text: qsTr("Get a key ↗"); onClicked: Qt.openUrlExternally(provCard.modelData.keyUrl) }
                             AppButton { compact: true; kind: "ghost"; text: provCard.expanded ? qsTr("Hide models") : qsTr("Models (%1)").arg(provCard.modelData.models.length); onClicked: provCard.expanded = !provCard.expanded }
-                            AppButton { visible: provCard.modelData.custom; compact: true; kind: "danger"; text: qsTr("Remove"); onClicked: App.removeCustomProvider(provCard.modelData.id) }
+                            AppButton {
+                                visible: provCard.modelData.custom; compact: true; kind: "danger"; text: qsTr("Remove")
+                                onClicked: provCard.modelData.kind === "mcp" ? App.removeMcpServer(provCard.modelData.id) : App.removeCustomProvider(provCard.modelData.id)
+                            }
                         }
                         Text { text: provCard.modelData.description; color: Theme.textDim; wrapMode: Text.WordWrap; Layout.fillWidth: true; font.pixelSize: Theme.fontSmall + 1 }
+                        // MCP servers sign in with OAuth in the browser instead of an API key.
+                        ColumnLayout {
+                            visible: provCard.modelData.kind === "mcp"
+                            Layout.fillWidth: true
+                            spacing: 6
+                            RowLayout {
+                                Layout.fillWidth: true
+                                AppButton {
+                                    visible: !provCard.modelData.signedIn
+                                    kind: "primary"
+                                    text: qsTr("Sign in with browser")
+                                    onClicked: App.mcpSignIn(provCard.modelData.id)
+                                }
+                                AppButton {
+                                    visible: !!provCard.modelData.signedIn
+                                    text: qsTr("Refresh tools")
+                                    onClicked: App.refreshModels()
+                                }
+                                AppButton {
+                                    visible: !!provCard.modelData.signedIn
+                                    kind: "ghost"
+                                    text: qsTr("Sign out")
+                                    onClicked: App.mcpSignOut(provCard.modelData.id)
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    color: Theme.textDim
+                                    font.pixelSize: Theme.fontSmall
+                                    text: (provCard.modelData.authStatus || (provCard.modelData.signedIn ? qsTr("Signed in") : qsTr("Not signed in")))
+                                          + (provCard.modelData.toolCount ? qsTr(" · %n tool(s)", "", provCard.modelData.toolCount) : "")
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Field {
+                                    id: tokenField
+                                    Layout.fillWidth: true
+                                    password: true
+                                    placeholder: qsTr("Or paste an access token (advanced)")
+                                }
+                                AppButton { text: qsTr("Use token"); enabled: tokenField.text.length > 0; onClicked: { App.mcpSetToken(provCard.modelData.id, tokenField.text); tokenField.text = "" } }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                color: Theme.textFaint
+                                font.pixelSize: Theme.fontSmall
+                                text: qsTr("Tools appear as models (pick them in Default models or per scene) and the assistant can call them; every call asks for your confirmation. Server: %1").arg(provCard.modelData.url || "")
+                            }
+                        }
                         RowLayout {
-                            visible: provCard.modelData.needsKey
+                            visible: provCard.modelData.needsKey && provCard.modelData.kind !== "mcp"
                             Layout.fillWidth: true
                             Field {
                                 id: keyField
@@ -153,9 +211,23 @@ Dialog {
                             onClicked: if (App.addCustomProvider(cpName.text, cpUrl.text, cpKey.checked)) { cpName.text = ""; cpUrl.text = "" }
                         }
                     }
-                    Text {
-                        text: qsTr("Looking for Artlist? It has no public generation API yet; when one exists it can be added here or as a new adapter.")
-                        color: Theme.textFaint; font.pixelSize: Theme.fontSmall; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                }
+                Card {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.pad
+                    Layout.rightMargin: Theme.pad
+                    title: qsTr("Add an MCP server")
+                    subtitle: qsTr("Any generation service with a remote MCP server (Streamable HTTP). Director signs in with OAuth when the server asks for it.")
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Field { id: mcpName; Layout.preferredWidth: 200; label: qsTr("Name") }
+                        Field { id: mcpUrl; Layout.fillWidth: true; label: qsTr("Server URL"); placeholder: "https://example.com/mcp" }
+                        AppButton {
+                            Layout.alignment: Qt.AlignBottom
+                            kind: "primary"; text: qsTr("Add")
+                            enabled: mcpName.text.trim().length > 0 && mcpUrl.text.trim().length > 0
+                            onClicked: if (App.addMcpServer(mcpName.text, mcpUrl.text)) { mcpName.text = ""; mcpUrl.text = "" }
+                        }
                     }
                 }
                 AppButton { Layout.leftMargin: Theme.pad; Layout.bottomMargin: Theme.pad; text: qsTr("Refresh model lists"); onClicked: App.refreshModels() }

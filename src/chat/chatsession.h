@@ -28,6 +28,12 @@ public:
     QString model() const { return m_model; }
     void setTools(const QJsonArray &tools) { m_tools = tools; }
     void setToolHandler(ToolHandler handler) { m_handler = std::move(handler); }
+    // Optional: tools that finish later (e.g. MCP calls). Return true to take the call, then
+    // call `done(result)` when finished.
+    using AsyncToolHandler = std::function<bool(const QString &name, const QJsonObject &args,
+                                                std::function<void(const QJsonObject &result)> done)>;
+    void setAsyncToolHandler(AsyncToolHandler handler) { m_asyncHandler = std::move(handler); }
+    void setToolsProvider(std::function<QJsonArray()> fn) { m_toolsFn = std::move(fn); }
     void setNeedsConfirmation(std::function<bool(const QString &)> fn) { m_needsConfirm = std::move(fn); }
     void setSystemPrompt(std::function<QString()> fn) { m_system = std::move(fn); }
     // jsonl file, one message per line. Empty = no persistence.
@@ -36,7 +42,7 @@ public:
     QJsonArray messages() const { return m_messages; }
     QJsonArray pendingCalls() const { return m_pending; }
     QString streamingText() const { return m_streaming; }
-    bool busy() const { return m_stream != nullptr; }
+    bool busy() const { return m_stream != nullptr || m_inflight > 0; }
     QString lastError() const { return m_error; }
 
     void send(const QString &text);
@@ -56,6 +62,7 @@ private:
     void saveAll();
     void declineAllPending();
     void repairDanglingCalls();
+    void maybeContinue();
 
     ProviderRegistry *m_registry;
     QString m_model;
@@ -72,6 +79,9 @@ private:
     QPointer<ChatStream> m_stream;
     int m_rounds = 0;
     bool m_anyApproved = false;
+    int m_inflight = 0;
+    AsyncToolHandler m_asyncHandler;
+    std::function<QJsonArray()> m_toolsFn;
 };
 
 } // namespace director

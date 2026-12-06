@@ -30,7 +30,9 @@ My Film/
   scenes/
     opening/
       scene.json                  title, description, cast, location, performances,
-                                  dialogue, model, params, selectedTake, order
+                                  dialogue, model, params (duration, firstFrame, lastFrame…),
+                                  clips (the cut), selectedTake, order
+      frames/*.png                first/last frame images
       takes/
         take-001.mp4
         take-001.json             prompt bundle, provider, model, params, duration, in/out
@@ -40,7 +42,8 @@ My Film/
   audio/voice/                    generated dialogue
   chat/history.jsonl              assistant conversation, one message per line
   templates/                      optional per-project prompt template overrides
-  .director/                      cache, downloads and job queue; safe to delete (git-ignored)
+  mcp/<server>/                   media returned by MCP tools the assistant called
+  .director/                      cache, downloads, job queue and trash (undo); git-ignored
 ```
 
 ## Reproducibility
@@ -48,6 +51,21 @@ My Film/
 Every take's sidecar (`take-NNN.json`) stores the full **prompt bundle** that was sent: the final
 text, the ordered reference images with their roles, the reference video, and any warnings. It also
 records the provider, model and parameters, so you can always see exactly how a clip was made.
+
+## The cut
+
+```json
+"clips": [ { "id": "c1a2b3c4", "take": "take-002", "in": 0.5, "out": 3.2 } ]
+```
+
+A scene's cut is its `clips`, in order. `out < 0` means the end of the take. With no clips, the
+scene uses its selected take, trimmed to that take's own in/out points.
+
+## Undo
+
+Every change to project JSON is recorded. Changes made by one action form one undo step. Deleted
+files and folders are moved to `.director/trash/` so undo can restore them. History is kept while
+the project is open.
 
 ## Graybox tracks
 
@@ -62,6 +80,9 @@ records the provider, model and parameters, so you can always see exactly how a 
 }
 ```
 
+- `shape` is `rect`, `ellipse` or `brush`. Brush tracks have
+  `"strokes": [{"r": 0.05, "pts": [x0, y0, x1, y1, …]}]`. Points are relative to the track's box and
+  `r` is relative to the box width, so the painted shape moves and scales with the box.
 - `mode` is `cover` (fill the region gray) or `reveal` (fill everything outside the region gray).
 - Coordinates are fractions of the frame.
 - Keys are interpolated linearly. Before the first key and after the last, the box holds still.

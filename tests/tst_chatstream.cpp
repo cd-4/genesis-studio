@@ -21,56 +21,7 @@
 
 using namespace director;
 
-// Minimal HTTP/1.1 server: records requests, answers with queued responses.
-class FakeServer : public QObject
-{
-    Q_OBJECT
-public:
-    struct Reply
-    {
-        int status = 200;
-        QByteArray contentType = "application/json";
-        QByteArray body;
-    };
-    QList<Reply> replies;
-    QList<QByteArray> requests; // "METHOD path\n\nbody"
-
-    FakeServer()
-    {
-        connect(&server, &QTcpServer::newConnection, this, [this] {
-            while (auto *s = server.nextPendingConnection()) {
-                auto buf = std::make_shared<QByteArray>();
-                connect(s, &QTcpSocket::readyRead, this, [this, s, buf] {
-                    *buf += s->readAll();
-                    const int headerEnd = buf->indexOf("\r\n\r\n");
-                    if (headerEnd < 0)
-                        return;
-                    const QByteArray head = buf->left(headerEnd);
-                    int len = 0;
-                    for (const QByteArray &line : head.split('\n'))
-                        if (line.toLower().startsWith("content-length:"))
-                            len = line.mid(15).trimmed().toInt();
-                    if (buf->size() < headerEnd + 4 + len)
-                        return;
-                    const QByteArray body = buf->mid(headerEnd + 4, len);
-                    requests << head.split('\n').first().trimmed() + "\n\n" + body;
-                    const Reply r = replies.isEmpty() ? Reply{404, "text/plain", "no reply queued"} : replies.takeFirst();
-                    QByteArray out = "HTTP/1.1 " + QByteArray::number(r.status) + " X\r\nContent-Type: " + r.contentType
-                                     + "\r\nContent-Length: " + QByteArray::number(r.body.size()) + "\r\nConnection: close\r\n\r\n" + r.body;
-                    s->write(out);
-                    s->disconnectFromHost();
-                    buf->clear();
-                });
-                connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
-            }
-        });
-        server.listen(QHostAddress::LocalHost);
-    }
-    QString baseUrl() const { return QStringLiteral("http://127.0.0.1:%1/v1").arg(server.serverPort()); }
-
-private:
-    QTcpServer server;
-};
+#include "fakeserver.h"
 
 class TestChatStream : public QObject
 {

@@ -13,6 +13,8 @@
 #include "../prompt/promptcomposer.h"
 #include "../prompt/templatestore.h"
 #include "../providers/provider.h"
+#include "../providers/mcpprovider.h"
+#include "../providers/net.h"
 #include "../providers/providerregistry.h"
 #include "../secrets/secretstore.h"
 
@@ -26,6 +28,7 @@
 #include <QMediaFormat>
 #include <QMediaRecorder>
 #include <QNetworkAccessManager>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QUrl>
@@ -113,7 +116,48 @@ Director::Director(const QString &configDir, QObject *parent)
     m_secrets->load(m_registry->keyNames());
 
     m_chat->setTools(chatTools());
-    m_chat->setNeedsConfirmation([](const QString &name) { return kPaidTools.contains(name); });
+    m_chat->setToolsProvider([this] {
+        QJsonArray tools = chatTools();
+        for (const auto &t : mcpChatTools())
+            tools.append(t);
+        return tools;
+    });
+    // Built-in generation tools and every MCP tool (they may spend credits) need confirmation.
+    m_chat->setNeedsConfirmation([](const QString &name) { return kPaidTools.contains(name) || name.startsWith(QLatin1String("mcp_")); });
+    m_chat->setAsyncToolHandler([this](const QString &name, const QJsonObject &args, std::function<void(const QJsonObject &)> done) {
+        if (!m_mcpToolNames.contains(name))
+            return false;
+        const auto [providerId, tool] = m_mcpToolNames.value(name);
+        auto *p = qobject_cast<McpProvider *>(m_registry->provider(providerId));
+        if (!p || !m_project->isOpen())
+            return false;
+        const QString root = m_project->root();
+        p->callTool(tool, args, this, [this, done, providerId, root](const McpClient::Reply &r) {
+            if (!r.error.isEmpty()) {
+                done({{QStringLiteral("ok"), false}, {QStringLiteral("error"), r.error}});
+                return;
+            }
+            // Save any media into the project so the user can use it.
+            QJsonArray files;
+            const auto media = McpProvider::extractMedia(r.result);
+            for (const auto &m : media) {
+                if (!m.contains(QStringLiteral("data")) || m_project->root() != root)
+                    continue;
+                const QString rel = m_project->newFilePath(QStringLiteral("mcp/") + providerId, net::extForMime(m.value(QStringLiteral("mimeType")).toString()));
+                if (net::writeFile(m_project->abs(rel), QByteArray::fromBase64(m.value(QStringLiteral("data")).toString().toLatin1())))
+                    files.append(rel);
+            }
+            QJsonArray urls;
+            for (const auto &m : media)
+                if (m.contains(QStringLiteral("url")))
+                    urls.append(m.value(QStringLiteral("url")));
+            done({{QStringLiteral("ok"), !r.result.value(QStringLiteral("isError")).toBool()},
+                  {QStringLiteral("text"), McpProvider::resultText(r.result).left(4000)},
+                  {QStringLiteral("savedFiles"), files},
+                  {QStringLiteral("urls"), urls}});
+        });
+        return true;
+    });
     m_chat->setToolHandler([this](const QString &name, const QJsonObject &args) { return runTool(name, args); });
     m_chat->setSystemPrompt([this] {
         PromptComposer composer(*m_project, *m_templates);
@@ -182,6 +226,16 @@ QVariantList Director::providers() const
                            {QStringLiteral("ready"), p->ready()},
                            {QStringLiteral("custom"), qobject_cast<OpenAICompatProvider *>(p) != nullptr},
                            {QStringLiteral("models"), models}};
+        if (auto *m = qobject_cast<McpProvider *>(p)) {
+            auto entry = out.takeLast().toMap();
+            entry.insert(QStringLiteral("kind"), QStringLiteral("mcp"));
+            entry.insert(QStringLiteral("signedIn"), m->signedIn());
+            entry.insert(QStringLiteral("authStatus"), m->authStatus());
+            entry.insert(QStringLiteral("toolCount"), m->tools().size());
+            entry.insert(QStringLiteral("url"), m->config().url);
+            entry.insert(QStringLiteral("custom"), !m->config().builtIn);
+            out << entry;
+        }
     }
     return out;
 }
@@ -1902,6 +1956,75 @@ void Director::removeJob(const QString &id) { m_jobs->remove(id); }
 void Director::clearFinishedJobs() { m_jobs->clearFinished(); }
 
 // ===================================================================== chat
+
+QJsonArray Director::mcpChatTools()
+{
+    QJsonArray out;
+    m_mcpToolNames.clear();
+    for (McpProvider *p : m_registry->mcpProviders()) {
+        if (!p->signedIn() && p->tools().isEmpty())
+            continue;
+        QString prefix = QStringLiteral("mcp_") + p->id();
+        prefix.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]")), QStringLiteral("_"));
+        for (const auto &tv : p->tools()) {
+            const auto t = tv.toObject();
+            const QString tool = t.value(QStringLiteral("name")).toString();
+            QString name = prefix + QStringLiteral("__") + tool;
+            name.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_-]")), QStringLiteral("_"));
+            name = name.left(64);
+            m_mcpToolNames.insert(name, {p->id(), tool});
+            QJsonObject schema = t.value(QStringLiteral("inputSchema")).toObject();
+            if (schema.isEmpty())
+                schema = {{QStringLiteral("type"), QStringLiteral("object")}, {QStringLiteral("properties"), QJsonObject{}}};
+            out.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("function")},
+                                   {QStringLiteral("function"), QJsonObject{{QStringLiteral("name"), name},
+                                                                             {QStringLiteral("description"), QStringLiteral("[%1] %2").arg(p->name(), t.value(QStringLiteral("description")).toString().left(900))},
+                                                                             {QStringLiteral("parameters"), schema}}}});
+        }
+    }
+    return out;
+}
+
+void Director::mcpSignIn(const QString &providerId)
+{
+    if (auto *p = qobject_cast<McpProvider *>(m_registry->provider(providerId)))
+        p->signIn();
+}
+
+void Director::mcpSignOut(const QString &providerId)
+{
+    if (auto *p = qobject_cast<McpProvider *>(m_registry->provider(providerId)))
+        p->signOut();
+}
+
+void Director::mcpSetToken(const QString &providerId, const QString &token)
+{
+    if (auto *p = qobject_cast<McpProvider *>(m_registry->provider(providerId)))
+        p->setManualToken(token);
+}
+
+bool Director::addMcpServer(const QString &name, const QString &url)
+{
+    McpProvider::Config c;
+    c.name = name.trimmed();
+    c.url = url.trimmed();
+    if (!m_registry->addMcpServer(c)) {
+        setError(tr("Could not add the MCP server: check the name and URL."));
+        return false;
+    }
+    m_secrets->load(m_registry->keyNames());
+    return true;
+}
+
+void Director::removeMcpServer(const QString &providerId)
+{
+    for (Job *j : m_jobs->jobs())
+        if (j->provider == providerId && j->isActive())
+            m_jobs->cancel(j->id);
+    if (auto *p = qobject_cast<McpProvider *>(m_registry->provider(providerId)))
+        p->signOut();
+    m_registry->removeMcpServer(providerId);
+}
 
 void Director::chatSend(const QString &text)
 {

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "modelinfo.h"
+#include "mcpprovider.h"
 #include "openaicompatprovider.h"
 
 #include <QList>
@@ -43,6 +44,10 @@ public:
     bool addCustomProvider(const OpenAICompatProvider::Config &config);
     bool removeCustomProvider(const QString &id);
     QList<OpenAICompatProvider::Config> customProviders() const;
+
+    bool addMcpServer(const McpProvider::Config &config);
+    bool removeMcpServer(const QString &id);
+    QList<McpProvider *> mcpProviders() const;
 
     bool addCustomModel(const QString &providerId, const ModelInfo &model);
     bool removeCustomModel(const QString &providerId, const QString &modelId);

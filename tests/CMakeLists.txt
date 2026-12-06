@@ -17,6 +17,7 @@ director_test(tst_promptcomposer)
 director_test(tst_graybox)
 director_test(tst_media)
 director_test(tst_chatstream)
+director_test(tst_mcp)
 director_test(tst_workflow)
 
 # Launches the real app offscreen, visits every section and fails on any QML warning.

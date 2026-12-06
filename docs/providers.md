@@ -27,11 +27,14 @@ Capabilities:
 | `imageEdit` | edit an image (outfit variants) |
 | `video` | text plus references to a video (scene takes) |
 | `videoEdit` | edit an input video (graybox edits) |
+| `videoExtend` | continue an existing clip |
 | `motionRef` | drive a character with a performance video |
 | `voice` | text to speech |
 | `stt` | speech to text (dictation) |
 
-`ModelInfo::maxRefImages` and `acceptsRefVideo` tell the prompt composer how many references fit.
+`ModelInfo::maxRefImages` and `acceptsRefVideo` tell the prompt composer how many references fit,
+and `firstFrame`/`lastFrame` say whether a model can start or end on a given image (passed as
+`params.firstFrame` / `params.lastFrame`).
 When they don't all fit, references are dropped in priority order (character sheets, then
 location images, then pose frames, then vibe images) and the prompt preview warns about it.
 
@@ -62,6 +65,11 @@ Providers change their APIs often. If something breaks, check the official docs 
   - Video edit: `/video_to_video` (Aleph).
   - Performance: `/character_performance` (Act-Two).
   - Poll `/tasks/{id}`. Inputs are sent as data URIs, up to 16 MB.
+- **Runware** (`api.runware.ai/v1`, a JSON array of tasks)
+  - Images: `imageInference` with `inputs.referenceImages` (Nano Banana 2 and Pro, Seedream, FLUX.2).
+  - Video: `videoInference` with `deliveryMethod: "async"`, then poll `getResponse`. First and last
+    frames go in `inputs.frameImages`, and extend goes in `inputs.video` (Veo 3.1, Seedance, Kling).
+  - Speech: `audioInference` with `speech: {text, voice}`.
 - **ElevenLabs**
   - Voice: `/v1/text-to-speech/{voice_id}`.
   - Voices: `/v2/voices`.
@@ -74,8 +82,33 @@ Providers change their APIs often. If something breaks, check the official docs 
 - **Mock:** an offline stand-in for every capability, used by the tests. In chat, a message of the
   form `/tool name {json}` makes it call that tool.
 
-Artlist does not offer a public generation API, only an MCP server tied to an Artlist account. If
-it publishes one, it can be added as a new adapter.
+## MCP servers (Artlist and others)
+
+Artlist offers generation through its hosted MCP server (`https://mcp.artlist.io/mcp`) instead of a
+REST API. Director has a general MCP client (`src/mcp/`), so it works with any remote MCP server:
+
+- **Transport:** Streamable HTTP. JSON-RPC is POSTed to the endpoint and answered with JSON or SSE,
+  and Director follows the `Mcp-Session-Id` header.
+- **Sign-in:** OAuth following the MCP authorization spec:
+  1. Read the protected-resource metadata, then the authorization-server metadata.
+  2. Get a client id. Director uses dynamic client registration when the server offers it.
+     Otherwise it uses a client-ID metadata document, `docs/oauth/client-metadata.json`, which must
+     be served at `https://cd-4.github.io/director/oauth/client-metadata.json` (GitHub Pages from
+     `docs/`).
+  3. Authorization code with PKCE in the browser, redirected to `http://127.0.0.1:47863/callback`.
+  4. Refresh tokens keep you signed in.
+
+  Tokens are stored in the OS keychain. If a server only accepts pre-approved apps, paste an access
+  token instead.
+- **Tools become models:** generator tools (image, video, voice, extend) appear as models, with
+  capabilities inferred from names and schemas. You can adjust them by adding a custom model.
+  Director's requests are mapped onto each tool's input schema (prompt, aspect ratio, duration,
+  reference images and video as data URIs). Media in results (inline data, resource links, URLs)
+  are downloaded. If a tool returns a job id and the server has a status tool, Director polls it.
+- **Assistant:** the assistant can call every tool, but each call needs your confirmation.
+
+Artlist's tool list is only visible after signing in, so the mapping is heuristic. Artlist may also
+limit which apps can sign in.
 
 ## Adding an adapter
 

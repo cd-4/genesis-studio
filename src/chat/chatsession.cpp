@@ -27,6 +27,7 @@ ChatSession::ChatSession(ProviderRegistry *registry, QObject *parent)
 void ChatSession::setHistoryFile(const QString &path)
 {
     stop();
+    m_inflight = 0;
     // Record unanswered confirmations as declined so the saved history stays valid.
     declineAllPending();
     m_historyFile = path;
@@ -153,7 +154,7 @@ void ChatSession::runModel()
         o.remove(QStringLiteral("display")); // UI-only fields
         msgs.append(o);
     }
-    ChatStream *s = p->chat(mid, msgs, m_tools);
+    ChatStream *s = p->chat(mid, msgs, m_toolsFn ? m_toolsFn() : m_tools);
     if (!s) {
         m_error = tr("%1 does not support chat.").arg(p->name());
         emit error(m_error);
@@ -205,7 +206,17 @@ void ChatSession::handleAssistant(const QJsonObject &msg)
     }
     m_anyApproved = executedAny;
     emit changed();
-    if (m_pending.isEmpty() && ++m_rounds < kMaxToolRounds)
+    maybeContinue();
+}
+
+void ChatSession::maybeContinue()
+{
+    // Ask the model again once every call of the batch is answered (and something ran).
+    if (!m_pending.isEmpty() || m_inflight > 0 || m_stream)
+        return;
+    const bool any = m_anyApproved;
+    m_anyApproved = false;
+    if (any && ++m_rounds < kMaxToolRounds)
         runModel();
 }
 
@@ -215,7 +226,27 @@ void ChatSession::execute(const QJsonObject &call)
     const QString name = fn.value(QStringLiteral("name")).toString();
     QJsonParseError pe;
     const auto argsDoc = QJsonDocument::fromJson(fn.value(QStringLiteral("arguments")).toString().toUtf8(), &pe);
+    const QString callId = call.value(QStringLiteral("id")).toString();
     QJsonObject result;
+    if (pe.error == QJsonParseError::NoError && m_asyncHandler) {
+        QPointer<ChatSession> self(this);
+        const QString file = m_historyFile;
+        ++m_inflight;
+        const bool taken = m_asyncHandler(name, argsDoc.object(), [self, callId, name, file](const QJsonObject &r) {
+            if (!self || self->m_historyFile != file)
+                return; // the project changed meanwhile
+            --self->m_inflight;
+            self->append({{QStringLiteral("role"), QStringLiteral("tool")},
+                          {QStringLiteral("tool_call_id"), callId},
+                          {QStringLiteral("name"), name},
+                          {QStringLiteral("content"), QString::fromUtf8(QJsonDocument(r).toJson(QJsonDocument::Compact))}});
+            self->m_anyApproved = true;
+            self->maybeContinue();
+        });
+        if (taken)
+            return;
+        --m_inflight;
+    }
     if (pe.error != QJsonParseError::NoError && !fn.value(QStringLiteral("arguments")).toString().trimmed().isEmpty())
         result = {{QStringLiteral("error"), tr("Arguments are not valid JSON: %1").arg(pe.errorString())}};
     else if (!m_handler)
@@ -245,14 +276,7 @@ void ChatSession::confirm(const QString &callId, bool approve)
                     {QStringLiteral("content"), QStringLiteral("{\"declined\":true,\"message\":\"The user declined this action.\"}")}});
         }
         emit changed();
-        // Once every call in the batch is resolved, let the model see the results, as long as
-        // at least one call actually ran.
-        if (m_pending.isEmpty()) {
-            const bool any = m_anyApproved;
-            m_anyApproved = false;
-            if (any && ++m_rounds < kMaxToolRounds)
-                runModel();
-        }
+        maybeContinue();
         return;
     }
 }
@@ -274,6 +298,7 @@ void ChatSession::stop()
 void ChatSession::clear()
 {
     stop();
+    m_inflight = 0;
     m_messages = {};
     m_pending = {};
     m_error.clear();

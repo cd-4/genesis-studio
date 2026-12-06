@@ -17,6 +17,10 @@ add_library(directorcore STATIC
     providers/xaiprovider.cpp providers/xaiprovider.h
     providers/elevenlabsprovider.cpp providers/elevenlabsprovider.h
     providers/runwayprovider.cpp providers/runwayprovider.h
+    providers/runwareprovider.cpp providers/runwareprovider.h
+    providers/mcpprovider.cpp providers/mcpprovider.h
+    mcp/mcpclient.cpp mcp/mcpclient.h
+    mcp/mcpauth.cpp mcp/mcpauth.h
     providers/openaicompatprovider.cpp providers/openaicompatprovider.h
     providers/providerregistry.cpp providers/providerregistry.h
     jobs/job.cpp jobs/job.h

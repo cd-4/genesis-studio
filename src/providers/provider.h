@@ -78,6 +78,7 @@ signals:
 protected:
     QString apiKey() const;
     QNetworkAccessManager *nam() const { return m_nam; }
+    SecretStore *secrets() const { return m_secrets; }
 
     QNetworkReply *getReq(const QUrl &url, const net::Headers &headers, int timeoutMs = 60000);
     QNetworkReply *postJson(const QUrl &url, const net::Headers &headers, const QJsonObject &body,

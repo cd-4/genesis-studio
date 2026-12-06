@@ -4,6 +4,8 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
+#include <QHash>
+#include <QPair>
 #include <QSet>
 #include <QStringList>
 #include <QVariant>
@@ -282,6 +284,13 @@ public:
     Q_INVOKABLE bool saveTemplate(const QString &name, const QString &text, bool perProject);
     Q_INVOKABLE void resetTemplate(const QString &name, bool perProject);
 
+    // ---- MCP servers (Artlist and others)
+    Q_INVOKABLE void mcpSignIn(const QString &providerId);
+    Q_INVOKABLE void mcpSignOut(const QString &providerId);
+    Q_INVOKABLE void mcpSetToken(const QString &providerId, const QString &token);
+    Q_INVOKABLE bool addMcpServer(const QString &name, const QString &url);
+    Q_INVOKABLE void removeMcpServer(const QString &providerId);
+
     // ---- chat
     Q_INVOKABLE void chatSend(const QString &text);
     Q_INVOKABLE void chatConfirm(const QString &callId, bool approve);
@@ -295,6 +304,8 @@ public:
     // Runs a chat tool directly (also used by tests).
     QJsonObject runTool(const QString &name, const QJsonObject &args);
     static QJsonArray chatTools();
+    // Tools of signed-in MCP servers, named mcp_<server>__<tool>.
+    QJsonArray mcpChatTools();
 
 signals:
     void projectChanged();
@@ -346,6 +357,7 @@ private:
     QString m_currentScene;
     QSet<QString> m_thumbPending;
     QSet<QString> m_thumbFailed;
+    QHash<QString, QPair<QString, QString>> m_mcpToolNames; // chat name -> (provider, tool)
 
     QPointer<MediaTask> m_exportTask;
     double m_exportProgress = 0;

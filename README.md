@@ -6,7 +6,8 @@ Director is built around the way generative video actually gets made. You define
 once, design **characters** as style sheets with **outfit** variants, describe **locations**, record
 yourself acting out **performances**, and write **scenes**. Director assembles each prompt with the
 right reference images and sends it to the models you choose: OpenRouter, Google Gemini, xAI Grok,
-Runway, ElevenLabs, or any OpenAI-compatible server. When a take is almost right, **graybox** the parts
+Runware, Runway, ElevenLabs, Artlist (through its MCP server), any other MCP server, or any
+OpenAI-compatible server. When a take is almost right, **graybox** the parts
 you want changed and send it back for an edit.
 
 ![Scenes view](docs/screenshots/scenes.png)
@@ -35,15 +36,22 @@ you want changed and send it back for an edit.
   to a scene. Models that accept a driving video (Gemini Omni, Runway Act-Two) receive it directly.
   For other models, Director extracts pose frames and sends them as references.
 - **Grayboxing:** draw boxes over a take, animate them with keyframes, and choose **cover** (gray out
-  the region) or **reveal** (gray out everything else). Director renders the masked video and sends it
+  the region) or **reveal** (gray out everything else). **Brush** shapes let you paint the exact
+  region; the painted shape follows the box's keyframes. Director renders the masked video and sends it
   to a video-edit model with your instruction. The result comes back as a new take linked to the
   original.
 - **Voice:** give characters a voice and generate dialogue lines (ElevenLabs or OpenAI-compatible
   TTS). **Dictation** works in every text field.
 - **Assistant:** a chat panel that knows your project and can create characters, outfits, locations
   and scenes. It can also start generations, but you approve anything that costs money.
-- **Timeline and export:** scenes in order, trimmed takes, voice lines placed on the timeline,
-  play-through preview, and export to a single MP4.
+- **The cut:** each scene is cut from clips, which are ranges of its takes. Add takes to the cut,
+  split at the playhead, drag clip edges to trim, drag clips and scenes to reorder, then play it
+  through. Export one MP4 or **every clip as its own file** to finish in your editor of choice.
+- **Continuity:** **extend** a take with a follow-on generation (it lands right after it in the cut),
+  and pin a scene's **first and last frame**. For example, start a scene on the last frame of the
+  previous one.
+- **Undo and redo** for every change to the project (Ctrl+Z / Ctrl+Shift+Z). Deleted media can be
+  restored too.
 - **Bring your own models:** choose a default model per task, override it per scene, add model ids
   as providers release them, or add any OpenAI-compatible endpoint. A built-in **mock provider** lets
   you try the whole workflow offline, at no cost.
@@ -103,14 +111,16 @@ Useful flags:
 | OpenRouter | ✓ | ✓ | ✓ | | | | |
 | Google Gemini | ✓ | ✓ (Nano Banana, 14 refs) | ✓ (Omni) | ✓ | ✓ | | |
 | xAI Grok | ✓ | ✓ | ✓ | ✓ | | | |
+| Runware | | ✓ (Nano Banana, Seedream, FLUX) | ✓ (Veo, Seedance, Kling; first/last frame, extend) | | | ✓ | |
 | Runway | | | | ✓ (Aleph) | ✓ (Act-Two) | | |
+| Artlist / any MCP server | | ✓ | ✓ | depends on tools | | ✓ | |
 | ElevenLabs | | | | | | ✓ | ✓ |
 | OpenAI-compatible (custom) | ✓ | ✓ | | | | ✓ | ✓ |
 | Mock (offline) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 Model lists are fetched from each provider when possible, and you can add any model id yourself.
-Artlist has no public generation API yet. See [docs/providers.md](docs/providers.md) for details and
-for how to add an adapter.
+Artlist is reached through its hosted MCP server: sign in with your Artlist account in Preferences.
+See [docs/providers.md](docs/providers.md) for details and for how to add an adapter.
 
 ## Architecture
 

@@ -71,6 +71,7 @@ ApplicationWindow {
             scenesView.editing = edits.length ? edits[0].id : App.createEdit(scene.slug, scene.selectedTake || "")
         }
         else if (name === "closeGraybox") scenesView.editing = ""
+        else if (name === "prefs") prefs.open()
     }
 
     function openScene(slug) {
