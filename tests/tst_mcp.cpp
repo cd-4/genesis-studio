@@ -52,7 +52,8 @@ struct FakeMcp
         srv.handler = [this](const QByteArray &method, const QByteArray &path, const QByteArray &headers, const QByteArray &body) -> FakeServer::Reply {
             if (method == "GET" && path == "/files/out.mp4")
                 return {200, "video/mp4", "fake-video-bytes", {}};
-            if (requireAuth && !headers.contains("Authorization: Bearer good"))
+            // Header names are case-insensitive (Qt 6.8 sends them in lowercase).
+            if (requireAuth && !headers.toLower().contains("authorization: bearer good"))
                 return {401, "application/json", "{}", "WWW-Authenticate: Bearer resource_metadata=\"" + srv.base().toUtf8() + "/.well-known/oauth-protected-resource\"\r\n"};
             const auto msg = QJsonDocument::fromJson(body).object();
             const QString m = msg.value(QStringLiteral("method")).toString();
@@ -134,7 +135,7 @@ private slots:
             QCOMPARE(got.result.value(QStringLiteral("tools")).toArray().size(), 3);
             // initialize, notifications/initialized, tools/list; the session id is echoed back.
             QTRY_VERIFY_WITH_TIMEOUT(mcp.srv.requests.size() >= 3, 2000);
-            QVERIFY(mcp.srv.requests.last().contains("Mcp-Session-Id: s1"));
+            QVERIFY(mcp.srv.requests.last().toLower().contains("mcp-session-id: s1"));
         }
     }
 
