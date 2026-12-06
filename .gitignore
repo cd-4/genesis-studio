@@ -11,3 +11,24 @@ AppDir/
 .vscode/
 .idea/
 compile_commands.json
+
+# In-source CMake builds (always build in build/ instead)
+CMakeCache.txt
+CMakeFiles/
+Makefile
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+_deps/
+*_autogen/
+.qt/
+.rcc/
+/Director
+/qml/Director/
+/lib/
+/meta_types/
+/qmltypes/
+/keychain-include/
+qt.conf
+*.a
+*_qmltyperegistrations.cpp

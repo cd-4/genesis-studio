@@ -1,3 +1,0 @@
-/home/chud/repos/director/_deps/qtkeychain-subbuild/CMakeFiles/qtkeychain-populate.dir
-/home/chud/repos/director/_deps/qtkeychain-subbuild/CMakeFiles/edit_cache.dir
-/home/chud/repos/director/_deps/qtkeychain-subbuild/CMakeFiles/rebuild_cache.dir
