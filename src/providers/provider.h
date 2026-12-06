@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
+#include <QNetworkReply>
 #include <QPointer>
 #include <functional>
 

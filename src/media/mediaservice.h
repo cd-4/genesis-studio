@@ -12,7 +12,7 @@
 #include <atomic>
 #include <memory>
 
-class QProcess;
+#include <QProcess>
 class QThread;
 
 namespace director {

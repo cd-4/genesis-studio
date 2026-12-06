@@ -1,0 +1,12 @@
+qt6keychain_autogen/timestamp: \
+	/home/chud/repos/director/_deps/qtkeychain-build/qtkeychain/qkeychain_export.h \
+	/home/chud/repos/director/_deps/qtkeychain-src/qtkeychain/CMakeLists.txt \
+	/home/chud/repos/director/_deps/qtkeychain-src/qtkeychain/gnomekeyring.cpp \
+	/home/chud/repos/director/_deps/qtkeychain-src/qtkeychain/keychain.cpp \
+	/home/chud/repos/director/_deps/qtkeychain-src/qtkeychain/keychain_unix.cpp \
+	/home/chud/repos/director/_deps/qtkeychain-src/qtkeychain/libsecret.cpp \
+	/home/chud/repos/director/_deps/qtkeychain-src/qtkeychain/libsecret_p.h \
+	/home/chud/repos/director/_deps/qtkeychain-src/qtkeychain/plaintextstore.cpp \
+	/home/chud/repos/director/_deps/qtkeychain-src/qtkeychain/plaintextstore_p.h \
+	/usr/share/cmake/Modules/exportheader.cmake.in \
+	/usr/bin/cmake

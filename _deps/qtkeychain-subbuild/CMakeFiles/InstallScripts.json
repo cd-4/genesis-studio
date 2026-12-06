@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/chud/repos/director/_deps/qtkeychain-subbuild/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

@@ -1,0 +1,77 @@
+
+---
+events:
+  -
+    kind: "find-v1"
+    backtrace:
+      - "/usr/share/cmake/Modules/CMakeDetermineSystem.cmake:12 (find_program)"
+      - "CMakeLists.txt:16 (project)"
+    mode: "program"
+    variable: "CMAKE_UNAME"
+    description: "Path to a program."
+    settings:
+      SearchFramework: "NEVER"
+      SearchAppBundle: "NEVER"
+      CMAKE_FIND_USE_CMAKE_PATH: true
+      CMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH: true
+      CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH: true
+      CMAKE_FIND_USE_CMAKE_SYSTEM_PATH: true
+      CMAKE_FIND_USE_INSTALL_PREFIX: true
+    names:
+      - "uname"
+    candidate_directories:
+      - "/home/chud/.local/state/omarchy/agent-accounts/bin/"
+      - "/home/chud/.local/share/mise/installs/deno/2.9.8/bin/"
+      - "/home/chud/.local/share/mise/installs/deno/2.9.8/.deno/bin/"
+      - "/home/chud/.local/share/mise/installs/pnpm/12.14.0/"
+      - "/home/chud/.local/share/mise/installs/node/26.14.0/bin/"
+      - "/home/chud/.local/share/mise/installs/terraform/1.17/"
+      - "/home/chud/.local/share/mise/shims/"
+      - "/usr/share/omarchy/bin/"
+      - "/usr/local/sbin/"
+      - "/usr/local/bin/"
+      - "/usr/bin/"
+      - "/home/chud/.local/bin/"
+      - "/opt/rocm/bin/"
+      - "/usr/bin/site_perl/"
+      - "/usr/bin/vendor_perl/"
+      - "/usr/bin/core_perl/"
+      - "/bin/"
+    searched_directories:
+      - "/home/chud/.local/state/omarchy/agent-accounts/bin/uname"
+      - "/home/chud/.local/share/mise/installs/deno/2.9.8/bin/uname"
+      - "/home/chud/.local/share/mise/installs/deno/2.9.8/.deno/bin/uname"
+      - "/home/chud/.local/share/mise/installs/pnpm/12.14.0/uname"
+      - "/home/chud/.local/share/mise/installs/node/26.14.0/bin/uname"
+      - "/home/chud/.local/share/mise/installs/terraform/1.17/uname"
+      - "/home/chud/.local/share/mise/shims/uname"
+      - "/usr/share/omarchy/bin/uname"
+      - "/usr/local/sbin/uname"
+      - "/usr/local/bin/uname"
+    found: "/usr/bin/uname"
+    search_context:
+      ENV{PATH}:
+        - "/home/chud/.local/state/omarchy/agent-accounts/bin"
+        - "/home/chud/.local/share/mise/installs/deno/2.9.8/bin"
+        - "/home/chud/.local/share/mise/installs/deno/2.9.8/.deno/bin"
+        - "/home/chud/.local/share/mise/installs/pnpm/12.14.0"
+        - "/home/chud/.local/share/mise/installs/node/26.14.0/bin"
+        - "/home/chud/.local/share/mise/installs/terraform/1.17"
+        - "/home/chud/.local/share/mise/shims"
+        - "/usr/share/omarchy/bin"
+        - "/usr/local/sbin"
+        - "/usr/local/bin"
+        - "/usr/bin"
+        - "/home/chud/.local/bin"
+        - "/opt/rocm/bin"
+        - "/usr/bin/site_perl"
+        - "/usr/bin/vendor_perl"
+        - "/usr/bin/core_perl"
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/usr/share/cmake/Modules/CMakeDetermineSystem.cmake:220 (message)"
+      - "CMakeLists.txt:16 (project)"
+    message: |
+      The system is: Linux - 7.3.6-11-omarchy - x86_64
+...

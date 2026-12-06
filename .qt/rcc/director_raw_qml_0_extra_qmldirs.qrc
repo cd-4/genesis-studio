@@ -1,0 +1,9 @@
+<RCC>
+  <qresource prefix="/qt/qml/Director/">
+    <file alias="qml/qmldir">/home/chud/repos/director/qml/Director/qml/qmldir</file>
+    <file alias="qml/theme/qmldir">/home/chud/repos/director/qml/Director/qml/theme/qmldir</file>
+    <file alias="qml/components/qmldir">/home/chud/repos/director/qml/Director/qml/components/qmldir</file>
+    <file alias="qml/views/qmldir">/home/chud/repos/director/qml/Director/qml/views/qmldir</file>
+  </qresource>
+</RCC>
+

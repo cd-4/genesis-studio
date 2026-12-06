@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/qt/qml/Director/">
+    <file alias="resources/icons/director.svg">/home/chud/repos/director/resources/icons/director.svg</file>
+  </qresource>
+</RCC>
+

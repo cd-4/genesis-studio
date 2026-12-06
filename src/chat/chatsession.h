@@ -5,6 +5,8 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
+
+#include "../providers/provider.h" // complete ChatStream for QPointer
 #include <functional>
 
 namespace director {

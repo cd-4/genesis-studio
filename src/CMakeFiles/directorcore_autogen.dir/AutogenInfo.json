@@ -1,0 +1,322 @@
+{
+	"BUILD_DIR" : "/home/chud/repos/director/src/directorcore_autogen",
+	"CMAKE_BINARY_DIR" : "/home/chud/repos/director",
+	"CMAKE_CURRENT_BINARY_DIR" : "/home/chud/repos/director/src",
+	"CMAKE_CURRENT_SOURCE_DIR" : "/home/chud/repos/director/src",
+	"CMAKE_EXECUTABLE" : "/usr/bin/cmake",
+	"CMAKE_LIST_FILES" : 
+	[
+		"/home/chud/repos/director/src/CMakeLists.txt",
+		"/usr/lib/cmake/Qt6Core/Qt6CoreConfigureFileTemplate.in",
+		"/usr/lib/cmake/Qt6Core/Qt6CoreResourceInit.in.cpp"
+	],
+	"CMAKE_SOURCE_DIR" : "/home/chud/repos/director",
+	"CROSS_CONFIG" : false,
+	"CXX_MODULE_UNITS" : [],
+	"DEP_FILE" : "/home/chud/repos/director/src/directorcore_autogen/deps",
+	"DEP_FILE_RULE_NAME" : "directorcore_autogen/timestamp",
+	"HEADERS" : 
+	[
+		[
+			"/home/chud/repos/director/src/app/director.h",
+			"MU",
+			"VJIZ3MDCXP/moc_director.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/chat/chatsession.h",
+			"MU",
+			"7P2QP2PWIP/moc_chatsession.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/core/jsonio.h",
+			"MU",
+			"TAC5DWH4SE/moc_jsonio.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/core/project.h",
+			"MU",
+			"TAC5DWH4SE/moc_project.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/core/slug.h",
+			"MU",
+			"TAC5DWH4SE/moc_slug.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/jobs/job.h",
+			"MU",
+			"AJN4HOEG3V/moc_job.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/jobs/jobqueue.h",
+			"MU",
+			"AJN4HOEG3V/moc_jobqueue.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/media/graybox.h",
+			"MU",
+			"HTGEZKIBRU/moc_graybox.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/media/mediaservice.h",
+			"MU",
+			"HTGEZKIBRU/moc_mediaservice.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/prompt/mentionresolver.h",
+			"MU",
+			"MFHKOBNGPB/moc_mentionresolver.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/prompt/promptcomposer.h",
+			"MU",
+			"MFHKOBNGPB/moc_promptcomposer.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/prompt/templateengine.h",
+			"MU",
+			"MFHKOBNGPB/moc_templateengine.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/prompt/templatestore.h",
+			"MU",
+			"MFHKOBNGPB/moc_templatestore.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/elevenlabsprovider.h",
+			"MU",
+			"BS6B2UBKRC/moc_elevenlabsprovider.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/googleprovider.h",
+			"MU",
+			"BS6B2UBKRC/moc_googleprovider.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/mockprovider.h",
+			"MU",
+			"BS6B2UBKRC/moc_mockprovider.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/modelinfo.h",
+			"MU",
+			"BS6B2UBKRC/moc_modelinfo.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/net.h",
+			"MU",
+			"BS6B2UBKRC/moc_net.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/openaicompatprovider.h",
+			"MU",
+			"BS6B2UBKRC/moc_openaicompatprovider.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/openrouterprovider.h",
+			"MU",
+			"BS6B2UBKRC/moc_openrouterprovider.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/provider.h",
+			"MU",
+			"BS6B2UBKRC/moc_provider.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/providerregistry.h",
+			"MU",
+			"BS6B2UBKRC/moc_providerregistry.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/runwayprovider.h",
+			"MU",
+			"BS6B2UBKRC/moc_runwayprovider.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/xaiprovider.h",
+			"MU",
+			"BS6B2UBKRC/moc_xaiprovider.cpp",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/secrets/secretstore.h",
+			"MU",
+			"MRDDX5IXVV/moc_secretstore.cpp",
+			null
+		]
+	],
+	"HEADER_EXTENSIONS" : [ "h", "hh", "h++", "hm", "hpp", "hxx", "in", "txx" ],
+	"INCLUDE_DIR" : "/home/chud/repos/director/src/directorcore_autogen/include",
+	"MOC_COMPILATION_FILE" : "/home/chud/repos/director/src/directorcore_autogen/mocs_compilation.cpp",
+	"MOC_DEFINITIONS" : 
+	[
+		"DIRECTOR_HAVE_KEYCHAIN",
+		"DIRECTOR_VERSION=\"0.1.0\"",
+		"QT_CORE_LIB",
+		"QT_DBUS_LIB",
+		"QT_GUI_LIB",
+		"QT_MULTIMEDIA_LIB",
+		"QT_NETWORK_LIB",
+		"QT_NO_DEBUG",
+		"QT_QMLINTEGRATION_LIB",
+		"QT_QML_LIB"
+	],
+	"MOC_DEPEND_FILTERS" : 
+	[
+		[
+			"Q_PLUGIN_METADATA",
+			"[\n][ \t]*Q_PLUGIN_METADATA[ \t]*\\([^\\)]*FILE[ \t]*\"([^\"]+)\""
+		]
+	],
+	"MOC_INCLUDES" : 
+	[
+		"/home/chud/repos/director/src",
+		"/home/chud/repos/director/keychain-include",
+		"/home/chud/repos/director/_deps/qtkeychain-build",
+		"/home/chud/repos/director/_deps/qtkeychain-build/qtkeychain",
+		"/home/chud/repos/director/_deps/qtkeychain-src",
+		"/usr/include/qt6/QtCore",
+		"/usr/include/qt6",
+		"/usr/lib/qt6/mkspecs/linux-g++",
+		"/usr/include/qt6/QtGui",
+		"/usr/include/qt6/QtNetwork",
+		"/usr/include/qt6/QtQml",
+		"/usr/include/qt6/QtQmlIntegration",
+		"/usr/include/qt6/QtMultimedia",
+		"/usr/include/qt6/QtDBus",
+		"/usr/include",
+		"/usr/include/c++/16",
+		"/usr/include/c++/16/x86_64-pc-linux-gnu",
+		"/usr/include/c++/16/backward",
+		"/usr/lib/gcc/x86_64-pc-linux-gnu/16/include",
+		"/usr/local/include"
+	],
+	"MOC_MACRO_NAMES" : 
+	[
+		"Q_OBJECT",
+		"Q_GADGET",
+		"Q_NAMESPACE",
+		"Q_NAMESPACE_EXPORT",
+		"Q_GADGET_EXPORT",
+		"Q_ENUM_NS"
+	],
+	"MOC_OPTIONS" : [],
+	"MOC_PATH_PREFIX" : false,
+	"MOC_PREDEFS_CMD" : 
+	[
+		"/usr/bin/c++",
+		"-std=gnu++20",
+		"-w",
+		"-dM",
+		"-E",
+		"/usr/share/cmake/Modules/CMakeCXXCompilerABI.cpp"
+	],
+	"MOC_PREDEFS_FILE" : "/home/chud/repos/director/src/directorcore_autogen/moc_predefs.h",
+	"MOC_RELAXED_MODE" : false,
+	"MOC_SKIP" : 
+	[
+		"/home/chud/repos/director/src/.qt/rcc/qrc_director_templates.cpp",
+		"/home/chud/repos/director/src/.qt/rcc/qrc_director_templates_init.cpp"
+	],
+	"MULTI_CONFIG" : false,
+	"PARALLEL" : 2,
+	"PARSE_CACHE_FILE" : "/home/chud/repos/director/src/CMakeFiles/directorcore_autogen.dir/ParseCache.txt",
+	"QT_MOC_EXECUTABLE" : "/usr/lib/qt6/moc",
+	"QT_UIC_EXECUTABLE" : "",
+	"QT_VERSION_MAJOR" : 6,
+	"QT_VERSION_MINOR" : 12,
+	"SETTINGS_FILE" : "/home/chud/repos/director/src/CMakeFiles/directorcore_autogen.dir/AutogenUsed.txt",
+	"SOURCES" : 
+	[
+		[ "/home/chud/repos/director/src/app/director.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/chat/chatsession.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/core/jsonio.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/core/project.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/core/slug.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/jobs/job.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/jobs/jobqueue.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/media/graybox.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/media/mediaservice.cpp", "MU", null ],
+		[
+			"/home/chud/repos/director/src/prompt/mentionresolver.cpp",
+			"MU",
+			null
+		],
+		[ "/home/chud/repos/director/src/prompt/promptcomposer.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/prompt/templateengine.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/prompt/templatestore.cpp", "MU", null ],
+		[
+			"/home/chud/repos/director/src/providers/elevenlabsprovider.cpp",
+			"MU",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/googleprovider.cpp",
+			"MU",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/mockprovider.cpp",
+			"MU",
+			null
+		],
+		[ "/home/chud/repos/director/src/providers/modelinfo.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/providers/net.cpp", "MU", null ],
+		[
+			"/home/chud/repos/director/src/providers/openaicompatprovider.cpp",
+			"MU",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/openrouterprovider.cpp",
+			"MU",
+			null
+		],
+		[ "/home/chud/repos/director/src/providers/provider.cpp", "MU", null ],
+		[
+			"/home/chud/repos/director/src/providers/providerregistry.cpp",
+			"MU",
+			null
+		],
+		[
+			"/home/chud/repos/director/src/providers/runwayprovider.cpp",
+			"MU",
+			null
+		],
+		[ "/home/chud/repos/director/src/providers/xaiprovider.cpp", "MU", null ],
+		[ "/home/chud/repos/director/src/secrets/secretstore.cpp", "MU", null ]
+	],
+	"UIC_OPTIONS" : [],
+	"UIC_SEARCH_PATHS" : [],
+	"UIC_SKIP" : 
+	[
+		"/home/chud/repos/director/src/.qt/rcc/qrc_director_templates.cpp",
+		"/home/chud/repos/director/src/.qt/rcc/qrc_director_templates_init.cpp"
+	],
+	"UIC_UI_FILES" : [],
+	"USE_BETTER_GRAPH" : true,
+	"VERBOSITY" : 0
+}

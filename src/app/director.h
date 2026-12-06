@@ -8,6 +8,8 @@
 #include <QStringList>
 #include <QVariant>
 
+#include "../media/mediaservice.h" // complete type needed for QPointer<MediaTask> on Qt 6.8
+
 class QNetworkAccessManager;
 class QMediaCaptureSession;
 class QMediaRecorder;

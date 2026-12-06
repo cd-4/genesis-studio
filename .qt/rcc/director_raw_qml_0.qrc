@@ -1,0 +1,31 @@
+<RCC>
+  <qresource prefix="/qt/qml/Director/">
+    <file alias="qml/Main.qml">/home/chud/repos/director/qml/Main.qml</file>
+    <file alias="qml/theme/Theme.qml">/home/chud/repos/director/qml/theme/Theme.qml</file>
+    <file alias="qml/components/AppButton.qml">/home/chud/repos/director/qml/components/AppButton.qml</file>
+    <file alias="qml/components/Card.qml">/home/chud/repos/director/qml/components/Card.qml</file>
+    <file alias="qml/components/Field.qml">/home/chud/repos/director/qml/components/Field.qml</file>
+    <file alias="qml/components/TextArea2.qml">/home/chud/repos/director/qml/components/TextArea2.qml</file>
+    <file alias="qml/components/SectionHeader.qml">/home/chud/repos/director/qml/components/SectionHeader.qml</file>
+    <file alias="qml/components/ModelPicker.qml">/home/chud/repos/director/qml/components/ModelPicker.qml</file>
+    <file alias="qml/components/ImageTile.qml">/home/chud/repos/director/qml/components/ImageTile.qml</file>
+    <file alias="qml/components/VideoPlayer.qml">/home/chud/repos/director/qml/components/VideoPlayer.qml</file>
+    <file alias="qml/components/EmptyState.qml">/home/chud/repos/director/qml/components/EmptyState.qml</file>
+    <file alias="qml/components/DictateButton.qml">/home/chud/repos/director/qml/components/DictateButton.qml</file>
+    <file alias="qml/components/WarningList.qml">/home/chud/repos/director/qml/components/WarningList.qml</file>
+    <file alias="qml/components/PromptPreview.qml">/home/chud/repos/director/qml/components/PromptPreview.qml</file>
+    <file alias="qml/components/Toast.qml">/home/chud/repos/director/qml/components/Toast.qml</file>
+    <file alias="qml/views/WelcomeView.qml">/home/chud/repos/director/qml/views/WelcomeView.qml</file>
+    <file alias="qml/views/VibeView.qml">/home/chud/repos/director/qml/views/VibeView.qml</file>
+    <file alias="qml/views/CharactersView.qml">/home/chud/repos/director/qml/views/CharactersView.qml</file>
+    <file alias="qml/views/LocationsView.qml">/home/chud/repos/director/qml/views/LocationsView.qml</file>
+    <file alias="qml/views/PerformancesView.qml">/home/chud/repos/director/qml/views/PerformancesView.qml</file>
+    <file alias="qml/views/ScenesView.qml">/home/chud/repos/director/qml/views/ScenesView.qml</file>
+    <file alias="qml/views/GrayboxEditor.qml">/home/chud/repos/director/qml/views/GrayboxEditor.qml</file>
+    <file alias="qml/views/TimelineView.qml">/home/chud/repos/director/qml/views/TimelineView.qml</file>
+    <file alias="qml/views/ChatPanel.qml">/home/chud/repos/director/qml/views/ChatPanel.qml</file>
+    <file alias="qml/views/JobsPanel.qml">/home/chud/repos/director/qml/views/JobsPanel.qml</file>
+    <file alias="qml/views/PreferencesDialog.qml">/home/chud/repos/director/qml/views/PreferencesDialog.qml</file>
+  </qresource>
+</RCC>
+

@@ -1,0 +1,11 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/chud/repos/director/cmake_install.cmake",
+		"/home/chud/repos/director/_deps/qtkeychain-build/cmake_install.cmake",
+		"/home/chud/repos/director/_deps/qtkeychain-build/qtkeychain/cmake_install.cmake",
+		"/home/chud/repos/director/src/cmake_install.cmake",
+		"/home/chud/repos/director/tests/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

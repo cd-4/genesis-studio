@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="/qt/qml/Director">/home/chud/repos/director/qml/Director</file>
+
+  </qresource>
+</RCC>

@@ -1,0 +1,11 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="templates/character.outfit.tmpl">/home/chud/repos/director/resources/templates/character.outfit.tmpl</file>
+    <file alias="templates/character.sheet.tmpl">/home/chud/repos/director/resources/templates/character.sheet.tmpl</file>
+    <file alias="templates/chat.system.tmpl">/home/chud/repos/director/resources/templates/chat.system.tmpl</file>
+    <file alias="templates/edit.graybox.tmpl">/home/chud/repos/director/resources/templates/edit.graybox.tmpl</file>
+    <file alias="templates/location.image.tmpl">/home/chud/repos/director/resources/templates/location.image.tmpl</file>
+    <file alias="templates/scene.video.tmpl">/home/chud/repos/director/resources/templates/scene.video.tmpl</file>
+  </qresource>
+</RCC>
+
