@@ -7,6 +7,7 @@
 #include "jobs/job.h"
 #include "jobs/jobqueue.h"
 #include "media/mediaservice.h"
+#include "secrets/secretstore.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -45,16 +46,23 @@ private slots:
     {
         QCoreApplication::setOrganizationName(QStringLiteral("cd-4-tests"));
         QCoreApplication::setApplicationName(QStringLiteral("director-tests"));
+        // Never reach a real provider from the tests, whatever keys the environment has.
+        for (const QString &id : {QStringLiteral("openrouter"), QStringLiteral("google"), QStringLiteral("xai"), QStringLiteral("runware"),
+                                  QStringLiteral("runway"), QStringLiteral("elevenlabs")}) {
+            qunsetenv(SecretStore::envName(id).toUtf8().constData());
+            for (const QString &var : SecretStore::commonEnvNames(id))
+                qunsetenv(var.toUtf8().constData());
+        }
         m_app = std::make_unique<Director>(m_tmp.filePath(QStringLiteral("config")));
         // DIRECTOR_WORKFLOW_DIR keeps the generated project around (handy for screenshots).
         const QString keep = qEnvironmentVariable("DIRECTOR_WORKFLOW_DIR");
         m_root = keep.isEmpty() ? m_tmp.filePath(QStringLiteral("Noir Film")) : keep;
-        QVERIFY(m_app->newProject(m_root, QStringLiteral("Noir Film")));
+        QVERIFY(m_app->createProjectAt(m_root, QStringLiteral("Noir Film")));
         QVERIFY(m_app->projectOpen());
-        for (const char *cap : {"image", "imageEdit", "video", "videoEdit", "voice", "stt", "chat"}) {
+        for (const char *cap : {"image", "imageEdit", "video", "videoEdit", "videoExtend", "voice", "stt", "chat"}) {
             const QString c = QLatin1String(cap);
             m_app->setDefaultModel(c, QStringLiteral("mock:") + (c == QLatin1String("imageEdit") ? QStringLiteral("mock-image")
-                                                               : c == QLatin1String("videoEdit") ? QStringLiteral("mock-video")
+                                                               : c == QLatin1String("videoEdit") || c == QLatin1String("videoExtend") ? QStringLiteral("mock-video")
                                                                : QStringLiteral("mock-") + (c == QLatin1String("image") ? QStringLiteral("image") : c)),
                                    true);
         }
@@ -100,6 +108,19 @@ private slots:
         QCOMPARE(m_app->project()->location(loc).value(QStringLiteral("refs")).toArray().size(), 1);
     }
 
+    void durationsFitTheModel()
+    {
+        // mock-video makes 4, 6 or 8 s clips: requests round up, and past the longest stay there.
+        const QString mock = QStringLiteral("mock:mock-video");
+        QCOMPARE(m_app->maxDuration(mock), 8);
+        QCOMPARE(m_app->fitDuration(mock, 1), 4);
+        QCOMPARE(m_app->fitDuration(mock, 5), 6);
+        QCOMPARE(m_app->fitDuration(mock, 6), 6);
+        QCOMPARE(m_app->fitDuration(mock, 12), 8);
+        QCOMPARE(m_app->maxDuration(QStringLiteral("nobody:unknown")), 15);
+        QCOMPARE(m_app->fitDuration(QStringLiteral("nobody:unknown"), 3), 3);
+    }
+
     void sceneTakesAndGraybox()
     {
         const QString scene = m_app->addScene(QStringLiteral("Opening"));
@@ -142,6 +163,34 @@ private slots:
         QCOMPARE(edited.value(QStringLiteral("edit")).toString(), edit);
         QCOMPARE(edited.value(QStringLiteral("parentTake")).toString(), QStringLiteral("take-001"));
         QCOMPARE(edited.value(QStringLiteral("capability")).toString(), QStringLiteral("videoEdit"));
+
+        // Section edit: only [0.5, 1.5] of take-001 is grayboxed and sent; the result waits on the
+        // edit for review, and approving stitches it back into a new take of the full length.
+        const double fullLength = m_app->project()->take(scene, QStringLiteral("take-001")).value(QStringLiteral("duration")).toDouble();
+        const QString sectionEdit = m_app->createEdit(scene, QStringLiteral("take-001"));
+        m_app->updateEdit(scene, sectionEdit, {{QStringLiteral("tracks"), tracks}, {QStringLiteral("instruction"), QStringLiteral("Remove the folder")},
+                                               {QStringLiteral("sectionIn"), 0.5}, {QStringLiteral("sectionOut"), 1.5}});
+        m_app->renderEdit(scene, sectionEdit, true);
+        QTRY_VERIFY_WITH_TIMEOUT(m_app->busyEdits().isEmpty(), 60000);
+        const QString masked = m_app->project()->abs(m_app->project()->edit(scene, sectionEdit).value(QStringLiteral("rendered")).toString());
+        QVERIFY(qAbs(m_app->media()->probe(masked).duration - 1.0) < 0.15);
+        QTRY_VERIFY_WITH_TIMEOUT(m_app->project()->edit(scene, sectionEdit).contains(QStringLiteral("result")), 60000);
+        QCOMPARE(m_app->project()->takes(scene).size(), 2); // not a take until approved
+        const auto result = m_app->project()->edit(scene, sectionEdit).value(QStringLiteral("result")).toObject();
+        QCOMPARE(result.value(QStringLiteral("in")).toDouble(), 0.5);
+        QCOMPARE(result.value(QStringLiteral("out")).toDouble(), 1.5);
+
+        m_app->approveEdit(scene, sectionEdit);
+        QTRY_VERIFY_WITH_TIMEOUT(m_app->project()->takes(scene).size() == 3, 60000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_app->busyEdits().isEmpty(), 60000);
+        const auto stitched = m_app->project()->take(scene, QStringLiteral("take-003"));
+        QCOMPARE(stitched.value(QStringLiteral("parentTake")).toString(), QStringLiteral("take-001"));
+        QCOMPARE(stitched.value(QStringLiteral("edit")).toString(), sectionEdit);
+        QVERIFY2(qAbs(stitched.value(QStringLiteral("duration")).toDouble() - fullLength) < 0.2,
+                 qPrintable(QStringLiteral("%1 vs %2").arg(stitched.value(QStringLiteral("duration")).toDouble()).arg(fullLength)));
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-003"));
+        QCOMPARE(m_app->project()->edit(scene, sectionEdit).value(QStringLiteral("approvedTake")).toString(), QStringLiteral("take-003"));
+        m_app->selectTake(scene, QStringLiteral("take-002")); // as the whole-take edit left it, for later tests
     }
 
     void voiceAndExport()
@@ -284,7 +333,33 @@ private slots:
         QCOMPARE(again.characters().size(), 3);
         QCOMPARE(again.jobQueue()->jobs().size(), jobs);
         QVERIFY(again.chatMessages().size() >= 6);
-        QVERIFY(again.recentProjects().contains(QDir(m_root).absolutePath()));
+        const auto recent = again.recentProjects();
+        QVERIFY(!recent.isEmpty());
+        QCOMPARE(recent.first().toMap().value(QStringLiteral("path")).toString(), QDir(m_root).absolutePath()); // most recent first
+        QVERIFY(!recent.first().toMap().value(QStringLiteral("name")).toString().isEmpty());
+    }
+
+    // New projects get their own folder inside the chosen location; the newest is first in recents.
+    void newProjectCreatesFolder()
+    {
+        Director app(m_tmp.filePath(QStringLiteral("config2")));
+        const QString parent = m_tmp.filePath(QStringLiteral("Films"));
+        QVERIFY(app.newProject(parent, QStringLiteral("Big: Night?")));
+        const QString first = QDir(parent).filePath(QStringLiteral("Big Night"));
+        QCOMPARE(QDir::cleanPath(app.projectPath()), first);
+        QCOMPARE(app.projectName(), QStringLiteral("Big: Night?"));
+        app.setProjectName(QStringLiteral("  Long Night "));
+        QCOMPARE(app.projectName(), QStringLiteral("Long Night"));
+        QCOMPARE(app.recentProjects().value(0).toMap().value(QStringLiteral("name")).toString(), QStringLiteral("Long Night"));
+        app.undo();
+        QCOMPARE(app.projectName(), QStringLiteral("Big: Night?"));
+        app.closeProject();
+        QVERIFY(app.newProject(QUrl::fromLocalFile(parent).toString(), QStringLiteral("Big: Night?")));
+        QCOMPARE(QDir::cleanPath(app.projectPath()), QDir(parent).filePath(QStringLiteral("Big Night 2")));
+        QCOMPARE(app.projectsLocation(), QDir::cleanPath(parent));
+        const auto recent = app.recentProjects();
+        QCOMPARE(recent.value(0).toMap().value(QStringLiteral("path")).toString(), QDir(parent).filePath(QStringLiteral("Big Night 2")));
+        QCOMPARE(recent.value(1).toMap().value(QStringLiteral("path")).toString(), first);
     }
 };
 

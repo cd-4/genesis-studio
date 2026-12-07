@@ -27,7 +27,7 @@ Dialog {
             Layout.leftMargin: Theme.pad
             background: null
             Repeater {
-                model: [qsTr("Providers and keys"), qsTr("Default models"), qsTr("Prompt templates"), qsTr("About")]
+                model: [qsTr("Providers and keys"), qsTr("Default models"), qsTr("Prompt templates"), qsTr("General"), qsTr("About")]
                 delegate: TabButton {
                     required property string modelData
                     text: modelData
@@ -54,7 +54,7 @@ Dialog {
                     Layout.fillWidth: true
                     Layout.margins: Theme.pad
                     Layout.bottomMargin: 0
-                    text: qsTr("Keys are stored in your %1 and never written into project folders. You can also set DIRECTOR_KEY_<PROVIDER> environment variables.").arg(App.keyStorage)
+                    text: qsTr("Keys are stored in your %1 and never written into project folders. Keys in the usual environment variables (RUNWARE_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY…) are picked up too.").arg(App.keyStorage)
                     color: Theme.textDim; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSmall + 1
                 }
 
@@ -217,7 +217,7 @@ Dialog {
                     Layout.leftMargin: Theme.pad
                     Layout.rightMargin: Theme.pad
                     title: qsTr("Add an MCP server")
-                    subtitle: qsTr("Any generation service with a remote MCP server (Streamable HTTP). Director signs in with OAuth when the server asks for it.")
+                    subtitle: qsTr("Any generation service with a remote MCP server (Streamable HTTP). Genesis Video signs in with OAuth when the server asks for it.")
                     RowLayout {
                         Layout.fillWidth: true
                         Field { id: mcpName; Layout.preferredWidth: 200; label: qsTr("Name") }
@@ -332,12 +332,44 @@ Dialog {
             }
         }
 
+        // ================================================================ general
+        ColumnLayout {
+            spacing: Theme.gap
+            Card {
+                Layout.fillWidth: true
+                Layout.margins: Theme.pad
+                title: qsTr("Scrolling")
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Text { text: qsTr("Scroll speed"); color: Theme.text }
+                    Slider {
+                        id: scrollSlider
+                        Layout.fillWidth: true
+                        from: 0.5; to: 5; stepSize: 0.25
+                        value: App.scrollSpeed
+                        onMoved: App.scrollSpeed = value
+                    }
+                    Text { text: scrollSlider.value.toFixed(2) + "×"; color: Theme.textDim; Layout.preferredWidth: 50 }
+                    AppButton { compact: true; kind: "ghost"; text: qsTr("Reset"); enabled: App.scrollSpeed !== 1; onClicked: App.scrollSpeed = 1 }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: Theme.textFaint
+                    font.pixelSize: Theme.fontSmall
+                    text: qsTr("Speeds up touchpad and mouse-wheel scrolling everywhere in the app. Takes effect immediately; try scrolling this window.")
+                }
+            }
+            Item { Layout.fillHeight: true }
+        }
+
         // ================================================================ about
         ColumnLayout {
             spacing: Theme.gap
             Item { Layout.preferredHeight: 20 }
             Image { source: "qrc:/qt/qml/Director/resources/icons/director.svg"; sourceSize.width: 80; sourceSize.height: 80; Layout.alignment: Qt.AlignHCenter }
-            Text { text: "Director " + App.version; color: Theme.text; font.pixelSize: Theme.fontTitle; font.weight: Font.Bold; Layout.alignment: Qt.AlignHCenter }
+            Text { text: "Genesis Video " + App.version; color: Theme.text; font.pixelSize: Theme.fontTitle; font.weight: Font.Bold; Layout.alignment: Qt.AlignHCenter }
             Text { text: qsTr("An open-source, AI-forward video editor."); color: Theme.textDim; Layout.alignment: Qt.AlignHCenter }
             Text { text: qsTr("MIT licensed · Built with Qt and FFmpeg"); color: Theme.textFaint; Layout.alignment: Qt.AlignHCenter }
             Text {

@@ -3,6 +3,8 @@
 
 #include "provider.h"
 
+#include <QSize>
+
 namespace director {
 
 // Runware (runware.ai): one key, many image, video and speech models through a task API.
@@ -26,6 +28,12 @@ public:
 
     // Exposed for tests: the task JSON for a job.
     QJsonObject buildTask(Job *job, const QString &taskUuid) const;
+    // From a "Supported values are: '1024x1024', ..." error, the size closest to `want` in aspect
+    // ratio, then area. Empty if the message lists none.
+    static QSize closestSupportedSize(const QString &message, QSize want);
+
+    // MiniMax system voices (English); any other id from Runware's docs can be typed in.
+    QJsonArray voices() const override;
 
 private:
     net::Headers headers() const;

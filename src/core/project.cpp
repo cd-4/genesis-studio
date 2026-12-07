@@ -92,12 +92,12 @@ bool Project::open(const QString &dir, QString *error)
     const auto meta = readJsonObject(metaPath, &err);
     if (meta.isEmpty()) {
         if (error)
-            *error = err.isEmpty() ? tr("%1 is not a Director project").arg(dir) : err;
+            *error = err.isEmpty() ? tr("%1 is not a Genesis Video project").arg(dir) : err;
         return false;
     }
     if (meta.value(kSchema).toInt(1) > SchemaVersion) {
         if (error)
-            *error = tr("This project was made with a newer version of Director.");
+            *error = tr("This project was made with a newer version of Genesis Video.");
         return false;
     }
     if (isOpen())

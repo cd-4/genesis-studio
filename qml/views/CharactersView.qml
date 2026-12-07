@@ -193,15 +193,17 @@ Item {
                         Field {
                             Layout.fillWidth: true
                             label: qsTr("Name")
+                            key: root.selected
                             value: scroll.c ? scroll.c.name : ""
-                            onEdited: (t) => App.updateCharacter(root.selected, { name: t })
+                            onEdited: (t, k) => App.updateCharacter(k, { name: t })
                         }
                         Field {
                             Layout.fillWidth: true
                             label: qsTr("Aliases (comma separated)")
                             placeholder: qsTr("e.g. Detective, Billy")
+                            key: root.selected
                             value: scroll.c ? (scroll.c.aliases || []).join(", ") : ""
-                            onEdited: (t) => App.updateCharacter(root.selected, { aliases: t.split(",").map(s => s.trim()).filter(s => s.length) })
+                            onEdited: (t, k) => App.updateCharacter(k, { aliases: t.split(",").map(s => s.trim()).filter(s => s.length) })
                         }
                         TextArea2 {
                             Layout.fillWidth: true
@@ -209,8 +211,9 @@ Item {
                             dictationField: "character:" + root.selected
                             minHeight: 140
                             placeholder: qsTr("Age, build, face, hair, skin, distinctive features, default clothing and colors…")
+                            key: root.selected
                             value: scroll.c ? scroll.c.description : ""
-                            onEdited: (t) => App.updateCharacter(root.selected, { description: t })
+                            onEdited: (t, k) => App.updateCharacter(k, { description: t })
                         }
                         Text { text: qsTr("Inspiration images (optional, sent with the sheet prompt)"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
                         Flow {

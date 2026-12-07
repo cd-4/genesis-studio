@@ -30,7 +30,16 @@ Item {
 
     property var tracks: []
     property string currentTrack: ""
-    property bool showRendered: false
+    // What the player shows: "take" (the take, with the boxes drawn over it), "rendered" (the
+    // grayboxed video that is sent) or "result" (an edited section waiting for review).
+    property string view: "take"
+    readonly property bool showRendered: view !== "take"
+    readonly property var result: edit && edit.result ? edit.result : null
+    readonly property real sectionIn: edit ? (edit.sectionIn || 0) : 0
+    readonly property real sectionOut: edit && edit.sectionOut !== undefined ? edit.sectionOut : -1
+    readonly property bool hasSection: sectionIn > 0 || sectionOut > 0
+    onResultChanged: if (!result && view === "result") view = "take"
+    function setSection(a, b) { App.updateEdit(scene, editId, { sectionIn: a, sectionOut: b }) }
     readonly property real t: player.position
     readonly property var boxes: App.grayboxBoxesAt(tracks, t)
     readonly property var busy: App.busyEdits[scene + "/" + editId]
@@ -90,7 +99,8 @@ Item {
                     id: player
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    source: root.showRendered && root.edit && root.edit.rendered ? App.url(root.edit.rendered)
+                    source: root.view === "result" && root.result ? App.url(root.result.video)
+                          : root.view === "rendered" && root.edit && root.edit.rendered ? App.url(root.edit.rendered)
                           : root.take ? App.url(root.take.video) : ""
 
                     // Live mask preview (hidden when showing the rendered result).
@@ -240,6 +250,17 @@ Item {
                     color: Theme.sunken
                     border.color: Theme.border
                     readonly property var track: root.trackById(root.currentTrack)
+                    // the section being edited
+                    Rectangle {
+                        visible: root.hasSection && root.view === "take" && player.duration > 0
+                        x: player.duration > 0 ? root.sectionIn / player.duration * parent.width : 0
+                        width: player.duration > 0 ? ((root.sectionOut < 0 ? player.duration : root.sectionOut) - root.sectionIn) / player.duration * parent.width : 0
+                        height: parent.height
+                        color: "transparent"
+                        border.color: Theme.accent
+                        border.width: 2
+                        radius: 6
+                    }
                     Rectangle {
                         visible: parent.track !== null
                         x: parent.track && player.duration > 0 ? parent.track.start / player.duration * parent.width : 0
@@ -269,11 +290,18 @@ Item {
                     Layout.fillWidth: true
                     Text { text: qsTr("Mask opacity"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
                     Slider { id: maskOpacity; from: 0.2; to: 1; value: 0.75; Layout.preferredWidth: 120 }
-                    CheckBox {
-                        text: qsTr("Show rendered video")
-                        enabled: !!(root.edit && root.edit.rendered)
-                        checked: root.showRendered
-                        onToggled: root.showRendered = checked
+                    Text { text: qsTr("Show"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
+                    ComboBox {
+                        Layout.preferredWidth: 170
+                        readonly property var views: ["take", "rendered", "result"]
+                        model: [qsTr("Take with boxes"), qsTr("Grayboxed render"), qsTr("Edited result")]
+                        currentIndex: views.indexOf(root.view)
+                        onActivated: (i) => {
+                            const v = views[i]
+                            if (v === "rendered" && !(root.edit && root.edit.rendered)) return
+                            if (v === "result" && !root.result) return
+                            root.view = v
+                        }
                     }
                     Text {
                         Layout.fillWidth: true
@@ -296,6 +324,61 @@ Item {
                 ColumnLayout {
                     width: parent.width
                     spacing: Theme.gap
+
+                    Card {
+                        Layout.fillWidth: true
+                        title: qsTr("Section")
+                        subtitle: qsTr("Edit just part of the take. Only the section is grayboxed and sent; approve the result to stitch it back in.")
+                        Text {
+                            text: root.hasSection
+                                  ? qsTr("%1 → %2 (%3)").arg(Theme.formatTime(root.sectionIn))
+                                        .arg(root.sectionOut < 0 ? qsTr("end") : Theme.formatTime(root.sectionOut))
+                                        .arg(Theme.formatTime((root.sectionOut < 0 ? (root.view === "take" ? player.duration : root.sectionIn) : root.sectionOut) - root.sectionIn))
+                                  : qsTr("Whole take")
+                            color: Theme.text; font.weight: Font.DemiBold
+                        }
+                        RowLayout {
+                            enabled: root.view === "take"
+                            AppButton {
+                                compact: true; text: qsTr("Start here")
+                                onClicked: root.setSection(root.t, root.sectionOut >= 0 && root.sectionOut <= root.t ? -1 : root.sectionOut)
+                            }
+                            AppButton {
+                                compact: true; text: qsTr("End here")
+                                enabled: root.t > root.sectionIn + 0.1
+                                onClicked: root.setSection(root.sectionIn, root.t)
+                            }
+                            AppButton { compact: true; kind: "ghost"; text: qsTr("Whole take"); enabled: root.hasSection; onClicked: root.setSection(0, -1) }
+                        }
+                        AppButton {
+                            compact: true; kind: "ghost"; glyph: "▶"; text: qsTr("Play section")
+                            visible: root.hasSection && root.view === "take"
+                            onClicked: { player.seek(root.sectionIn); player.player.play() }
+                        }
+                    }
+
+                    Card {
+                        visible: root.result !== null
+                        Layout.fillWidth: true
+                        title: qsTr("Edited section ready")
+                        subtitle: root.result ? qsTr("Replaces %1 → %2 of %3.").arg(Theme.formatTime(root.result.in))
+                                                    .arg(root.result.out < 0 ? qsTr("the end") : Theme.formatTime(root.result.out))
+                                                    .arg(root.take ? root.take.id : "") : ""
+                        Text {
+                            visible: !!(root.edit && root.edit.approvedTake)
+                            text: root.edit && root.edit.approvedTake ? qsTr("Approved as %1.").arg(root.edit.approvedTake) : ""
+                            color: Theme.textDim; font.pixelSize: Theme.fontSmall
+                        }
+                        RowLayout {
+                            AppButton { compact: true; glyph: "▶"; text: qsTr("Preview"); onClicked: { root.view = "result"; player.seek(0); player.player.play() } }
+                            AppButton {
+                                compact: true; kind: "primary"; text: qsTr("Approve & stitch")
+                                enabled: root.busy === undefined
+                                onClicked: { App.approveEdit(root.scene, root.editId); root.view = "take" }
+                            }
+                            AppButton { compact: true; kind: "ghost"; text: qsTr("Discard"); onClicked: { App.discardEditResult(root.scene, root.editId); root.view = "take" } }
+                        }
+                    }
 
                     Card {
                         Layout.fillWidth: true
@@ -398,8 +481,9 @@ Item {
                             mentions: true
                             dictationField: "edit:" + root.editId
                             placeholder: qsTr("e.g. Remove the coffee cup; replace with an empty table. Or: @Bill now wears a red scarf.")
+                            key: root.scene + "/" + root.editId
                             value: root.edit ? (root.edit.instruction || "") : ""
-                            onEdited: (t) => App.updateEdit(root.scene, root.editId, { instruction: t })
+                            onEdited: (t, k) => { const i = k.indexOf("/"); App.updateEdit(k.slice(0, i), k.slice(i + 1), { instruction: t }) }
                         }
                         ModelPicker {
                             Layout.fillWidth: true
@@ -417,7 +501,7 @@ Item {
                             AppButton {
                                 text: qsTr("Render preview")
                                 enabled: root.busy === undefined && root.tracks.length > 0
-                                onClicked: { App.updateEdit(root.scene, root.editId, { tracks: root.tracks }); App.renderEdit(root.scene, root.editId, false); root.showRendered = true }
+                                onClicked: { App.updateEdit(root.scene, root.editId, { tracks: root.tracks }); App.renderEdit(root.scene, root.editId, false); root.view = "rendered" }
                             }
                             AppButton {
                                 kind: "primary"; glyph: "✦"; text: qsTr("Render & send…")
@@ -429,7 +513,8 @@ Item {
                             }
                         }
                         Text {
-                            text: qsTr("The result becomes a new take of this scene, linked to the original.")
+                            text: root.hasSection ? qsTr("The edited section comes back here for review. Approving it stitches it into a new take; the original stays as it is.")
+                                                  : qsTr("The result becomes a new take of this scene, linked to the original.")
                             color: Theme.textFaint; font.pixelSize: Theme.fontSmall; wrapMode: Text.WordWrap; Layout.fillWidth: true
                         }
                     }

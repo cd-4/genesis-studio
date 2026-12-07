@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <algorithm>
+
 #include <QJsonObject>
 #include <QList>
 #include <QString>
@@ -44,6 +46,20 @@ struct ModelInfo
     }
 
     QString key() const { return provider + QLatin1Char(':') + id; }
+    // The clip length this model will make for a request of `want` seconds: the shortest length it
+    // supports that is at least `want` (a longer take can be trimmed), else its longest.
+    int fitDuration(int want) const
+    {
+        if (durations.isEmpty() || want <= 0)
+            return want;
+        int best = -1, longest = 0;
+        for (int d : durations) {
+            longest = std::max(longest, d);
+            if (d >= want && (best < 0 || d < best))
+                best = d;
+        }
+        return best > 0 ? best : longest;
+    }
     bool has(const QString &cap) const { return caps.contains(cap); }
     QJsonObject toJson() const;
     static ModelInfo fromJson(const QJsonObject &o);

@@ -297,6 +297,35 @@ private slots:
         voice.request = {{QStringLiteral("capability"), QStringLiteral("voice")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("text"), QStringLiteral("Hi")}, {QStringLiteral("voiceId"), QStringLiteral("v1")}}}};
         const auto vt = p.buildTask(&voice, QStringLiteral("u3"));
         QCOMPARE(vt.value(QStringLiteral("speech")).toObject().value(QStringLiteral("voice")).toString(), QStringLiteral("v1"));
+
+        // MiniMax requires a voice: a default is filled in.
+        Job noVoice;
+        noVoice.model = QStringLiteral("minimax:speech@2.8");
+        noVoice.request = {{QStringLiteral("capability"), QStringLiteral("voice")}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("text"), QStringLiteral("Hi")}}}};
+        QVERIFY(!p.buildTask(&noVoice, QStringLiteral("u4")).value(QStringLiteral("speech")).toObject().value(QStringLiteral("voice")).toString().isEmpty());
+
+        // Per-model sizes: Nano Banana only takes its own list.
+        QCOMPARE(it.value(QStringLiteral("width")).toInt(), 1376);
+        QCOMPARE(it.value(QStringLiteral("height")).toInt(), 768);
+
+        // Veo: extending is 7 s, reference images force 8 s.
+        Job extend;
+        extend.model = QStringLiteral("google:3@3");
+        extend.request = {{QStringLiteral("capability"), QStringLiteral("videoExtend")}, {QStringLiteral("prompt"), QStringLiteral("more")},
+                          {QStringLiteral("refVideo"), img}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("duration"), 4}}}};
+        const auto et = p.buildTask(&extend, QStringLiteral("u5"));
+        QCOMPARE(et.value(QStringLiteral("duration")).toInt(), 7);
+        QVERIFY(!et.contains(QStringLiteral("width"))); // Runware rejects a size when extending
+        QVERIFY(et.value(QStringLiteral("inputs")).toObject().contains(QStringLiteral("video")));
+
+        // An unsupported-size error (as Runware sends it) picks the closest supported size.
+        const QString err = QStringLiteral("Unsupported use of width/height parameters. Supported values are: '512x512', '1024x1024', "
+                                           "'2048x2048', '632x424', '1264x848', '600x448', '1200x896', '448x600', '896x1200', "
+                                           "'384x688', '768x1376', '688x384', '1376x768', '2752x1536', '784x336', '1584x672'.");
+        QCOMPARE(RunwareProvider::closestSupportedSize(err, {1344, 768}), QSize(1376, 768));
+        QCOMPARE(RunwareProvider::closestSupportedSize(err, {768, 1344}), QSize(768, 1376));
+        QCOMPARE(RunwareProvider::closestSupportedSize(err, {1024, 1024}), QSize(1024, 1024));
+        QVERIFY(RunwareProvider::closestSupportedSize(QStringLiteral("no sizes"), {1, 1}).isEmpty());
     }
 };
 

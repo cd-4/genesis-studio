@@ -130,16 +130,18 @@ Item {
                     Field {
                         Layout.fillWidth: true
                         label: qsTr("Name")
+                        key: root.selected
                         value: root.loc ? root.loc.name : ""
-                        onEdited: (t) => App.updateLocation(root.selected, { name: t })
+                        onEdited: (t, k) => App.updateLocation(k, { name: t })
                     }
                     TextArea2 {
                         Layout.fillWidth: true
                         minHeight: 120
                         dictationField: "location:" + root.selected
                         placeholder: qsTr("Architecture, time of day, weather, props, colors, mood…")
+                        key: root.selected
                         value: root.loc ? (root.loc.description || "") : ""
-                        onEdited: (t) => App.updateLocation(root.selected, { description: t })
+                        onEdited: (t, k) => App.updateLocation(k, { description: t })
                     }
                 }
 

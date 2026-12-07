@@ -67,6 +67,7 @@ set(DIRECTOR_QML
     components/AppButton.qml
     components/Card.qml
     components/Field.qml
+    components/DurationSlider.qml
     components/TextArea2.qml
     components/SectionHeader.qml
     components/ModelPicker.qml
@@ -103,9 +104,9 @@ qt_add_qml_module(director
 target_link_libraries(director PRIVATE directorcore Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia)
 
 set_target_properties(director PROPERTIES
-    OUTPUT_NAME "Director"
+    OUTPUT_NAME "GenesisVideo"
     MACOSX_BUNDLE_GUI_IDENTIFIER io.github.cd-4.director
-    MACOSX_BUNDLE_BUNDLE_NAME Director
+    MACOSX_BUNDLE_BUNDLE_NAME "Genesis Video"
     MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
     MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/packaging/macos/Info.plist.in

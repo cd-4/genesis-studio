@@ -27,6 +27,11 @@ public:
     QString backendName() const;
 
     static QString envName(const QString &name);
+    // The provider's own conventional variable, e.g. RUNWARE_API_KEY; empty if there is none.
+    static QStringList commonEnvNames(const QString &name);
+    // The key from DIRECTOR_KEY_<NAME>, or the provider's conventional variable when no key is
+    // stored in the keychain. Empty if neither is set.
+    QString fromEnvironment(const QString &name) const;
 
 signals:
     void changed(const QString &name);

@@ -3,13 +3,13 @@
   <id>io.github.cd_4.Director</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
-  <name>Director</name>
+  <name>Genesis Video</name>
   <summary>AI-forward video editor</summary>
   <description>
     <p>
-      Director is a desktop video editor designed for generative AI. Define the vibe of your film,
+      Genesis Video is a desktop video editor designed for generative AI. Define the vibe of your film,
       design characters with style sheets and outfit variants, describe locations, and write scenes:
-      Director assembles each prompt with the right reference images and sends it to the image, video
+      Genesis Video assembles each prompt with the right reference images and sends it to the image, video
       and voice models you choose. Grayboxing lets you mask regions of a take and send it back to a
       video-edit model.
     </p>

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
 #include <QHash>
@@ -18,6 +19,8 @@ class QMediaRecorder;
 class QAudioInput;
 
 namespace director {
+
+class ScrollSpeed;
 
 class ChatSession;
 class Job;
@@ -48,7 +51,8 @@ class Director : public QObject
     Q_PROPERTY(QVariantList locations READ locations NOTIFY projectChanged)
     Q_PROPERTY(QVariantList performances READ performances NOTIFY projectChanged)
     Q_PROPERTY(QVariantList scenes READ scenes NOTIFY projectChanged)
-    Q_PROPERTY(QStringList recentProjects READ recentProjects NOTIFY recentProjectsChanged)
+    Q_PROPERTY(QString projectsLocation READ projectsLocation NOTIFY projectsLocationChanged)
+    Q_PROPERTY(QVariantList recentProjects READ recentProjects NOTIFY recentProjectsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
 
     Q_PROPERTY(QVariantList jobs READ jobs NOTIFY jobsChanged)
@@ -79,6 +83,7 @@ class Director : public QObject
     Q_PROPERTY(QString redoLabel READ redoLabel NOTIFY historyChanged)
 
     Q_PROPERTY(bool ffmpegAvailable READ ffmpegAvailable CONSTANT)
+    Q_PROPERTY(double scrollSpeed READ scrollSpeed WRITE setScrollSpeed NOTIFY scrollSpeedChanged)
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString keyStorage READ keyStorage CONSTANT)
     Q_PROPERTY(QVariantList vibePresets READ vibePresets CONSTANT)
@@ -109,7 +114,9 @@ public:
     QVariantList locations() const;
     QVariantList performances() const;
     QVariantList scenes() const;
-    QStringList recentProjects() const;
+    QVariantList recentProjects() const;
+    double scrollSpeed() const;
+    void setScrollSpeed(double factor);
     QString lastError() const { return m_lastError; }
     QVariantList jobs() const;
     int activeJobs() const;
@@ -141,7 +148,15 @@ public:
     QStringList capabilities() const;
 
     // ---- project
-    Q_INVOKABLE bool newProject(const QString &folder, const QString &name);
+    // Creates a new folder for the project inside `parentFolder`, named after the project
+    // ("My Film", or "My Film 2" if that exists), and opens it.
+    Q_INVOKABLE bool newProject(const QString &parentFolder, const QString &name);
+    // The folder newProject would create.
+    Q_INVOKABLE QString projectFolderFor(const QString &parentFolder, const QString &name) const;
+    // Creates a project in exactly `dir` (used by tests and the demo).
+    bool createProjectAt(const QString &dir, const QString &name);
+    // Where new projects go by default: the last location used, else ~/Videos.
+    QString projectsLocation() const;
     Q_INVOKABLE bool openProject(const QString &folder);
     Q_INVOKABLE void closeProject();
     Q_INVOKABLE void forgetRecent(const QString &path);
@@ -153,6 +168,7 @@ public:
     Q_INVOKABLE void setProjectSetting(const QString &key, const QVariant &value);
 
     // ---- vibe
+    Q_INVOKABLE void setProjectName(const QString &name);
     Q_INVOKABLE void setVibeText(const QString &text);
     Q_INVOKABLE void addVibeRef(const QString &fileUrl);
     Q_INVOKABLE void removeVibeRef(const QString &rel);
@@ -249,6 +265,10 @@ public:
     Q_INVOKABLE void renderEdit(const QString &scene, const QString &edit, bool submit, const QString &modelKey = {},
                                 const QString &promptOverride = {});
     Q_INVOKABLE QVariantMap composeEdit(const QString &scene, const QString &edit, const QString &modelKey = {});
+    // A section edit's result waits on the edit ("result") for review. Approving stitches it into
+    // the take in place of the section, as a new take; discarding drops it.
+    Q_INVOKABLE void approveEdit(const QString &scene, const QString &edit);
+    Q_INVOKABLE void discardEditResult(const QString &scene, const QString &edit);
 
     // ---- timeline
     Q_INVOKABLE QVariantList timeline() const;
@@ -269,6 +289,10 @@ public:
     Q_INVOKABLE void refreshModels();
     Q_INVOKABLE QVariantList modelsFor(const QString &capability) const;
     Q_INVOKABLE QVariantMap modelInfo(const QString &key) const;
+    // The clip length `modelKey` makes for a request of `seconds` (see ModelInfo::fitDuration).
+    Q_INVOKABLE int fitDuration(const QString &modelKey, int seconds) const;
+    // The longest clip `modelKey` makes (15 s if it does not say).
+    Q_INVOKABLE int maxDuration(const QString &modelKey) const;
     Q_INVOKABLE QString defaultModel(const QString &capability) const;
     Q_INVOKABLE void setDefaultModel(const QString &capability, const QString &key, bool projectOnly = false);
     Q_INVOKABLE QVariantList voicesFor(const QString &modelKey) const;
@@ -310,6 +334,8 @@ public:
 signals:
     void projectChanged();
     void recentProjectsChanged();
+    void projectsLocationChanged();
+    void scrollSpeedChanged();
     void lastErrorChanged();
     void jobsChanged();
     void providersChanged();
@@ -327,6 +353,8 @@ signals:
 private:
     void setError(const QString &e);
     void addRecent(const QString &path);
+    QElapsedTimer m_lastRecentTouch;
+    ScrollSpeed *m_scroll = nullptr;
     QString pathFromUrl(const QString &url) const;
     ModelLimits limitsFor(const QString &modelKey) const;
     QString resolveModel(const QString &capability, const QString &explicitKey) const;

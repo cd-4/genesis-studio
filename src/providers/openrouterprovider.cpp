@@ -41,7 +41,7 @@ net::Headers OpenRouterProvider::headers() const
 {
     return {{"Authorization", "Bearer " + apiKey().toUtf8()},
             {"HTTP-Referer", "https://github.com/cd-4/director"},
-            {"X-Title", "Director"}};
+            {"X-Title", "Genesis Video"}};
 }
 
 QList<ModelInfo> OpenRouterProvider::builtInModels() const
@@ -133,7 +133,7 @@ void OpenRouterProvider::start(Job *job)
     else if (cap == Cap::Video || cap == Cap::VideoExtend)
         startVideo(job);
     else
-        job->fail(tr("OpenRouter cannot do \"%1\" in Director yet.").arg(cap));
+        job->fail(tr("OpenRouter cannot do \"%1\" in Genesis Video yet.").arg(cap));
 }
 
 void OpenRouterProvider::startImage(Job *job)

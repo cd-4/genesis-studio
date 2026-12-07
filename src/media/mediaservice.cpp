@@ -305,7 +305,8 @@ MediaTask *MediaService::extractFrames(const QString &src, int count, double in,
     return run(args, outDir, span);
 }
 
-MediaTask *MediaService::renderGraybox(const QString &src, const QList<GrayTrack> &tracks, const QString &dst)
+MediaTask *MediaService::renderGraybox(const QString &src, const QList<GrayTrack> &tracks, const QString &dst,
+                                       double in, double out)
 {
     auto *task = new MediaTask(dst, this);
     const ProbeInfo info = probe(src);
@@ -325,10 +326,15 @@ MediaTask *MediaService::renderGraybox(const QString &src, const QList<GrayTrack
     QThread *thread = QThread::create([=] {
         const int w = info.width, h = info.height;
         const double fps = info.fps;
-        const int frames = std::max(1, int(std::ceil(info.duration * fps)));
+        const double from = std::clamp(in, 0.0, info.duration);
+        const double to = out > from && out < info.duration ? out : info.duration;
+        const bool section = from > 0 || to < info.duration;
+        const int frames = std::max(1, int(std::ceil((to - from) * fps)));
         QProcess p;
-        QStringList args{QStringLiteral("-y"), QStringLiteral("-hide_banner"), QStringLiteral("-v"), QStringLiteral("error"),
-                         QStringLiteral("-i"), src,
+        QStringList args{QStringLiteral("-y"), QStringLiteral("-hide_banner"), QStringLiteral("-v"), QStringLiteral("error")};
+        if (section)
+            args << QStringLiteral("-ss") << num(from) << QStringLiteral("-t") << num(to - from);
+        args << QStringList{QStringLiteral("-i"), src,
                          QStringLiteral("-f"), QStringLiteral("rawvideo"), QStringLiteral("-pix_fmt"), QStringLiteral("rgba"),
                          QStringLiteral("-s"), QStringLiteral("%1x%2").arg(w).arg(h),
                          QStringLiteral("-r"), QString::number(fps, 'f', 6), QStringLiteral("-i"), QStringLiteral("pipe:0"),
@@ -341,7 +347,7 @@ MediaTask *MediaService::renderGraybox(const QString &src, const QList<GrayTrack
             error = p.errorString();
         } else {
             for (int i = 0; i < frames && !*cancel; ++i) {
-                const QImage mask = Graybox::renderMask(tracks, i / fps, QSize(w, h));
+                const QImage mask = Graybox::renderMask(tracks, from + i / fps, QSize(w, h));
                 p.write(reinterpret_cast<const char *>(mask.constBits()), mask.sizeInBytes());
                 while (p.bytesToWrite() > 0 && p.state() == QProcess::Running)
                     p.waitForBytesWritten(1000);
@@ -424,6 +430,72 @@ MediaTask *MediaService::exportTimeline(const QJsonArray &clips, const QJsonArra
         graph += QStringLiteral(";%1amix=inputs=%2:duration=first:normalize=0[a]").arg(mixInputs).arg(voices + 1);
     else
         graph += QStringLiteral(";[a0mix]anull[a]");
+    args << QStringLiteral("-filter_complex") << graph << QStringLiteral("-map") << QStringLiteral("[v]")
+         << QStringLiteral("-map") << QStringLiteral("[a]");
+    args << videoEncoderArgs() << QStringLiteral("-c:a") << QStringLiteral("aac") << QStringLiteral("-b:a") << QStringLiteral("192k") << dst;
+    return run(args, dst, total);
+}
+
+MediaTask *MediaService::stitchSection(const QString &original, double in, double out, const QString &segment,
+                                       const QString &dst)
+{
+    const ProbeInfo o = probe(original);
+    const ProbeInfo seg = probe(segment);
+    if (!o.ok || !o.hasVideo || !seg.ok || !seg.hasVideo) {
+        auto *task = new MediaTask(dst, this);
+        const QString err = !o.ok || !o.hasVideo ? o.error : seg.error;
+        QMetaObject::invokeMethod(task, [task, err] { task->complete(false, err.isEmpty() ? tr("Unreadable video.") : err); }, Qt::QueuedConnection);
+        return task;
+    }
+    const int w = o.width / 2 * 2, h = o.height / 2 * 2;
+    const double fps = o.fps > 0 ? o.fps : 24;
+    in = std::clamp(in, 0.0, o.duration);
+    if (out <= in || out > o.duration)
+        out = o.duration;
+
+    QStringList args;
+    QString graph, concat;
+    int inputs = 0, parts = 0;
+    double total = 0;
+    const auto video = [&](int input) {
+        return QStringLiteral("[%1:v]scale=%2:%3:force_original_aspect_ratio=decrease,pad=%2:%3:(ow-iw)/2:(oh-ih)/2,"
+                              "setsar=1,fps=%4,format=yuv420p,setpts=PTS-STARTPTS[v%5];")
+            .arg(input).arg(w).arg(h).arg(num(fps)).arg(parts);
+    };
+    const auto audio = [&](int input, double dur) {
+        if (input < 0)
+            return QStringLiteral("anullsrc=r=48000:cl=stereo,atrim=duration=%1[a%2];").arg(num(dur)).arg(parts);
+        return QStringLiteral("[%1:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration=%2,asetpts=PTS-STARTPTS[a%3];")
+            .arg(input).arg(num(dur)).arg(parts);
+    };
+    const auto addPart = [&](const QString &v, const QString &a, double dur) {
+        graph += v + a;
+        concat += QStringLiteral("[v%1][a%1]").arg(parts);
+        total += dur;
+        ++parts;
+    };
+    const auto addOriginal = [&](double from, double to) {
+        if (to - from < 0.02)
+            return;
+        args << QStringLiteral("-ss") << num(from) << QStringLiteral("-t") << num(to - from) << QStringLiteral("-i") << original;
+        const int i = inputs++;
+        addPart(video(i), audio(o.hasAudio ? i : -1, to - from), to - from);
+    };
+
+    addOriginal(0, in);
+    args << QStringLiteral("-i") << segment;
+    const int si = inputs++;
+    int audioInput = -1;
+    if (seg.hasAudio) {
+        audioInput = si;
+    } else if (o.hasAudio) {
+        args << QStringLiteral("-ss") << num(in) << QStringLiteral("-t") << num(seg.duration) << QStringLiteral("-i") << original;
+        audioInput = inputs++;
+    }
+    addPart(video(si), audio(audioInput, seg.duration), seg.duration);
+    addOriginal(out, o.duration);
+
+    graph += concat + QStringLiteral("concat=n=%1:v=1:a=1[v][a]").arg(parts);
     args << QStringLiteral("-filter_complex") << graph << QStringLiteral("-map") << QStringLiteral("[v]")
          << QStringLiteral("-map") << QStringLiteral("[a]");
     args << videoEncoderArgs() << QStringLiteral("-c:a") << QStringLiteral("aac") << QStringLiteral("-b:a") << QStringLiteral("192k") << dst;

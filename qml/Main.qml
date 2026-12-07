@@ -11,7 +11,7 @@ ApplicationWindow {
     minimumWidth: 1000
     minimumHeight: 640
     visible: true
-    title: App.projectOpen ? App.projectName + " — Director" : "Director"
+    title: App.projectOpen ? App.projectName + " — Genesis Video" : "Genesis Video"
     color: Theme.bg
 
     palette {
@@ -59,7 +59,7 @@ ApplicationWindow {
 
     function openPreferences() { prefs.open() }
 
-    // Used by `Director --smoke-test` to exercise views that only load on demand.
+    // Used by `GenesisVideo --smoke-test` to exercise views that only load on demand.
     function smokeStep(name) {
         if (name === "preview") { section = "scenes"; scenesView.previewPrompt() }
         else if (name === "graybox") {
@@ -83,6 +83,16 @@ ApplicationWindow {
     // Text fields handle their own undo while focused; these act on the project.
     Shortcut { sequences: [StandardKey.Undo]; enabled: App.projectOpen && App.canUndo; onActivated: App.undo() }
     Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: App.projectOpen && App.canRedo; onActivated: App.redo() }
+    // Projects save automatically. Ctrl+S commits the text field being edited (fields save when
+    // they lose focus) and confirms.
+    Shortcut {
+        sequences: [StandardKey.Save]
+        enabled: App.projectOpen
+        onActivated: {
+            window.contentItem.forceActiveFocus()
+            toast.show(qsTr("All changes saved. Projects save automatically."), "success")
+        }
+    }
     Shortcut { sequence: "Ctrl+J"; onActivated: window.jobsOpen = !window.jobsOpen }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: window.chatOpen = !window.chatOpen }
 
@@ -117,8 +127,31 @@ ApplicationWindow {
                     ColumnLayout {
                         spacing: 0
                         Layout.fillWidth: true
-                        Text { text: App.projectName; color: Theme.text; font.pixelSize: Theme.fontLarge; font.weight: Font.Bold; elide: Text.ElideRight; Layout.fillWidth: true }
-                        Text { text: "Director " + App.version; color: Theme.textFaint; font.pixelSize: Theme.fontSmall }
+                        // Click to rename the project.
+                        TextField {
+                            id: projectNameField
+                            Layout.fillWidth: true
+                            leftPadding: 4; rightPadding: 4; topPadding: 2; bottomPadding: 2
+                            color: Theme.text
+                            font.pixelSize: Theme.fontLarge
+                            font.weight: Font.Bold
+                            selectByMouse: true
+                            hoverEnabled: true
+                            ToolTip.visible: hovered && !activeFocus
+                            ToolTip.delay: 600
+                            ToolTip.text: qsTr("Click to rename the project")
+                            background: Rectangle {
+                                radius: Theme.radius
+                                color: projectNameField.activeFocus ? Theme.sunken : projectNameField.hovered ? Theme.hover : "transparent"
+                                border.width: projectNameField.activeFocus ? 1 : 0
+                                border.color: Theme.accent
+                            }
+                            onEditingFinished: App.setProjectName(text)
+                            Keys.onEscapePressed: { text = App.projectName; window.contentItem.forceActiveFocus() }
+                            onAccepted: window.contentItem.forceActiveFocus()
+                            Binding on text { value: App.projectName; when: !projectNameField.activeFocus; restoreMode: Binding.RestoreNone }
+                        }
+                        Text { text: "Genesis Video " + App.version; color: Theme.textFaint; font.pixelSize: Theme.fontSmall }
                     }
                 }
 
@@ -269,6 +302,7 @@ ApplicationWindow {
     }
 
     Toast {
+        id: toast
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 16

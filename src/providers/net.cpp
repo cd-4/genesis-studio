@@ -52,7 +52,7 @@ QNetworkRequest request(const QUrl &url, const Headers &headers, int timeoutMs)
 {
     QNetworkRequest req(url);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Director/0.1"));
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("GenesisVideo/0.1"));
     req.setTransferTimeout(timeoutMs);
     for (const auto &[k, v] : headers)
         req.setRawHeader(k, v);

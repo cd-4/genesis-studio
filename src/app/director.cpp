@@ -4,6 +4,10 @@
 #include "../chat/chatsession.h"
 #include "../core/cutlist.h"
 #include "../core/jsonio.h"
+#include "scrollspeed.h"
+
+#include <QDateTime>
+#include <QLocale>
 #include "../core/project.h"
 #include "../jobs/job.h"
 #include "../jobs/jobqueue.h"
@@ -19,11 +23,14 @@
 #include "../secrets/secretstore.h"
 
 #include <QAudioInput>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDesktopServices>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QLocale>
 #include <QMediaCaptureSession>
 #include <QMediaFormat>
 #include <QMediaRecorder>
@@ -100,6 +107,14 @@ Director::Director(const QString &configDir, QObject *parent)
         emit projectChanged();
     });
     connect(m_project, &Project::historyChanged, this, &Director::historyChanged);
+    m_scroll = new ScrollSpeed(this);
+    m_scroll->setFactor(QSettings().value(QStringLiteral("scrollSpeed"), 1.0).toDouble());
+    QCoreApplication::instance()->installEventFilter(m_scroll);
+    // Editing a project counts as working on it (recorded at most once a minute).
+    connect(m_project, &Project::historyChanged, this, [this] {
+        if (m_project->isOpen() && (!m_lastRecentTouch.isValid() || m_lastRecentTouch.elapsed() > 60000))
+            addRecent(m_project->root());
+    });
     connect(m_jobs, &JobQueue::jobsChanged, this, &Director::jobsChanged);
     connect(m_jobs, &JobQueue::jobFinished, this, &Director::onJobFinished);
     connect(m_registry, &ProviderRegistry::changed, this, [this] {
@@ -184,12 +199,56 @@ QVariantList Director::locations() const { return toVariantList(m_project->locat
 QVariantList Director::performances() const { return toVariantList(m_project->performances()); }
 QVariantList Director::scenes() const { return toVariantList(m_project->scenes()); }
 
-QStringList Director::recentProjects() const
+namespace {
+QString agoText(const QDateTime &when)
 {
-    QStringList out;
-    for (const QString &p : QSettings().value(QStringLiteral("recentProjects")).toStringList())
-        if (QFileInfo::exists(QDir(p).filePath(QLatin1String(Project::MetaFile))))
-            out << p;
+    if (!when.isValid())
+        return {};
+    const qint64 secs = when.secsTo(QDateTime::currentDateTime());
+    if (secs < 60)
+        return QObject::tr("just now");
+    if (secs < 3600)
+        return QObject::tr("%n minute(s) ago", nullptr, int(secs / 60));
+    if (secs < 86400)
+        return QObject::tr("%n hour(s) ago", nullptr, int(secs / 3600));
+    if (secs < 2 * 86400)
+        return QObject::tr("yesterday");
+    if (secs < 30 * 86400)
+        return QObject::tr("%n day(s) ago", nullptr, int(secs / 86400));
+    return QLocale().toString(when.date(), QLocale::ShortFormat);
+}
+} // namespace
+
+double Director::scrollSpeed() const { return m_scroll->factor(); }
+
+void Director::setScrollSpeed(double factor)
+{
+    m_scroll->setFactor(factor);
+    QSettings().setValue(QStringLiteral("scrollSpeed"), m_scroll->factor());
+    emit scrollSpeedChanged();
+}
+
+// Most recently worked on first: {path, name, lastWorked (ISO time), ago ("2 hours ago")}.
+QVariantList Director::recentProjects() const
+{
+    QSettings s;
+    const QVariantMap times = s.value(QStringLiteral("recentProjectTimes")).toMap();
+    QVariantList out;
+    for (const QString &p : s.value(QStringLiteral("recentProjects")).toStringList()) {
+        const QString meta = QDir(p).filePath(QLatin1String(Project::MetaFile));
+        if (!QFileInfo::exists(meta))
+            continue;
+        QString name = readJsonObject(meta).value(QStringLiteral("name")).toString();
+        if (name.isEmpty())
+            name = QFileInfo(p).fileName();
+        QDateTime when = QDateTime::fromString(times.value(p).toString(), Qt::ISODate);
+        if (!when.isValid())
+            when = QFileInfo(meta).lastModified();
+        out << QVariantMap{{QStringLiteral("path"), p},
+                           {QStringLiteral("name"), name},
+                           {QStringLiteral("lastWorked"), when.toString(Qt::ISODate)},
+                           {QStringLiteral("ago"), agoText(when)}};
+    }
     return out;
 }
 
@@ -222,7 +281,7 @@ QVariantList Director::providers() const
                            {QStringLiteral("keyUrl"), p->keyUrl()},
                            {QStringLiteral("needsKey"), p->needsKey()},
                            {QStringLiteral("hasKey"), m_secrets->has(p->keyName())},
-                           {QStringLiteral("keyFromEnv"), !qgetenv(SecretStore::envName(p->keyName()).toUtf8().constData()).isEmpty()},
+                           {QStringLiteral("keyFromEnv"), !m_secrets->fromEnvironment(p->keyName()).isEmpty()},
                            {QStringLiteral("ready"), p->ready()},
                            {QStringLiteral("custom"), qobject_cast<OpenAICompatProvider *>(p) != nullptr},
                            {QStringLiteral("models"), models}};
@@ -361,15 +420,22 @@ QString Director::url(const QString &relOrAbs) const
 
 // ===================================================================== project
 
+// Moves the project to the top of the recent list and records when it was last worked on.
 void Director::addRecent(const QString &path)
 {
     QSettings s;
     QStringList list = s.value(QStringLiteral("recentProjects")).toStringList();
     list.removeAll(path);
     list.prepend(path);
-    while (list.size() > 12)
+    while (list.size() > 20)
         list.removeLast();
+    QVariantMap times = s.value(QStringLiteral("recentProjectTimes")).toMap();
+    times.insert(path, QDateTime::currentDateTime().toString(Qt::ISODate));
+    for (auto it = times.begin(); it != times.end();)
+        it = list.contains(it.key()) ? std::next(it) : times.erase(it);
     s.setValue(QStringLiteral("recentProjects"), list);
+    s.setValue(QStringLiteral("recentProjectTimes"), times);
+    m_lastRecentTouch.start();
     emit recentProjectsChanged();
 }
 
@@ -379,21 +445,66 @@ void Director::forgetRecent(const QString &path)
     QStringList list = s.value(QStringLiteral("recentProjects")).toStringList();
     list.removeAll(path);
     s.setValue(QStringLiteral("recentProjects"), list);
+    QVariantMap times = s.value(QStringLiteral("recentProjectTimes")).toMap();
+    times.remove(path);
+    s.setValue(QStringLiteral("recentProjectTimes"), times);
     emit recentProjectsChanged();
 }
 
-bool Director::newProject(const QString &folder, const QString &name)
+QString Director::projectsLocation() const
 {
-    QString dir = pathFromUrl(folder);
-    if (dir.isEmpty()) {
-        setError(tr("Choose a folder for the project."));
+    const QString last = QSettings().value(QStringLiteral("projectsLocation")).toString();
+    if (!last.isEmpty() && QFileInfo(last).isDir())
+        return last;
+    for (auto loc : {QStandardPaths::MoviesLocation, QStandardPaths::DocumentsLocation, QStandardPaths::HomeLocation}) {
+        const QString p = QStandardPaths::writableLocation(loc);
+        if (!p.isEmpty() && QFileInfo(p).isDir())
+            return p;
+    }
+    return QDir::homePath();
+}
+
+QString Director::projectFolderFor(const QString &parentFolder, const QString &name) const
+{
+    const QString parent = pathFromUrl(parentFolder);
+    if (parent.isEmpty())
+        return {};
+    // Keep the name readable (spaces, capitals) but drop characters no file system likes.
+    QString base = name.trimmed();
+    static const QRegularExpression bad(QStringLiteral("[<>:\"/\\\\|?*\\x00-\\x1f]"));
+    base.replace(bad, QStringLiteral(" "));
+    base = base.simplified();
+    while (base.endsWith(QLatin1Char('.')))
+        base.chop(1);
+    if (base.isEmpty())
+        base = tr("Untitled Film");
+    const QDir dir(parent);
+    QString candidate = dir.filePath(base);
+    for (int n = 2; QFileInfo::exists(candidate); ++n)
+        candidate = dir.filePath(QStringLiteral("%1 %2").arg(base).arg(n));
+    return QDir::cleanPath(candidate);
+}
+
+bool Director::newProject(const QString &parentFolder, const QString &name)
+{
+    const QString parent = pathFromUrl(parentFolder);
+    if (parent.isEmpty()) {
+        setError(tr("Choose where to put the project."));
         return false;
     }
-    // Picking an existing parent folder creates a subfolder named after the project.
-    if (QFileInfo(dir).isDir() && !QDir(dir).isEmpty() && !name.trimmed().isEmpty())
-        dir = QDir(dir).filePath(name.trimmed());
+    if (!QDir().mkpath(parent)) {
+        setError(tr("Cannot create folder %1").arg(parent));
+        return false;
+    }
+    QSettings().setValue(QStringLiteral("projectsLocation"), QDir::cleanPath(QFileInfo(parent).absoluteFilePath()));
+    emit projectsLocationChanged();
+    return createProjectAt(projectFolderFor(parent, name), name.trimmed().isEmpty() ? tr("Untitled Film") : name.trimmed());
+}
+
+bool Director::createProjectAt(const QString &dir, const QString &name)
+{
     QString err;
-    if (!m_project->create(dir, name.trimmed(), &err)) {
+    if (!m_project->create(dir, name, &err)) {
         setError(err);
         return false;
     }
@@ -434,6 +545,8 @@ void Director::openedProject()
 
 void Director::closeProject()
 {
+    if (m_project->isOpen())
+        addRecent(m_project->root());
     m_chat->setHistoryFile({});
     m_jobs->setStore({}, {});
     m_templates->setProjectRoot({});
@@ -505,6 +618,19 @@ void Director::setProjectSetting(const QString &key, const QVariant &value)
 }
 
 // ===================================================================== vibe
+
+// Renames the project (its display name; the folder keeps its name).
+void Director::setProjectName(const QString &name)
+{
+    const QString n = name.trimmed();
+    if (!m_project->isOpen() || n.isEmpty() || n == m_project->name())
+        return;
+    auto meta = m_project->meta();
+    meta.insert(QStringLiteral("name"), n);
+    m_project->setMeta(meta);
+    m_project->setStepLabel(tr("Rename project"));
+    emit recentProjectsChanged();
+}
 
 void Director::setVibeText(const QString &text)
 {
@@ -580,6 +706,17 @@ QVariantMap Director::modelInfo(const QString &key) const
     return v;
 }
 
+int Director::fitDuration(const QString &modelKey, int seconds) const
+{
+    return m_registry->model(modelKey).fitDuration(seconds);
+}
+
+int Director::maxDuration(const QString &modelKey) const
+{
+    const auto d = m_registry->model(modelKey).durations;
+    return d.isEmpty() ? 15 : *std::max_element(d.begin(), d.end());
+}
+
 QString Director::defaultModel(const QString &capability) const
 {
     if (m_project->isOpen()) {
@@ -623,6 +760,8 @@ void Director::setApiKey(const QString &providerId, const QString &key)
     m_secrets->set(p->keyName(), key);
     ++m_providersRevision;
     emit providersChanged();
+    emit toast(key.trimmed().isEmpty() ? tr("%1 key removed.").arg(p->name()) : tr("%1 key saved.").arg(p->name()),
+               QStringLiteral("success"));
     p->refreshModels();
     p->refreshVoices();
 }
@@ -884,6 +1023,32 @@ void Director::onJobFinished(Job *job)
             s.insert(QStringLiteral("selectedTake"), id);
             m_project->saveScene(s);
         }
+    } else if (type == QLatin1String("editSection")) {
+        // Held on the edit for review; approveEdit stitches it into the take.
+        const QString scene = t.value(QStringLiteral("scene")).toString();
+        const QString edit = t.value(QStringLiteral("edit")).toString();
+        auto e = m_project->edit(scene, edit);
+        if (e.isEmpty())
+            return;
+        const QString rel = m_project->importFile(first, QStringLiteral("scenes/%1/edits").arg(scene), true, edit + QStringLiteral("-result"));
+        if (rel.isEmpty())
+            return;
+        const QJsonObject bundle = job->request.value(QStringLiteral("bundle")).toObject();
+        e.insert(QStringLiteral("result"),
+                 QJsonObject{{QStringLiteral("video"), rel},
+                             {QStringLiteral("in"), t.value(QStringLiteral("sectionIn"))},
+                             {QStringLiteral("out"), t.value(QStringLiteral("sectionOut"))},
+                             {QStringLiteral("sidecar"), QJsonObject{{QStringLiteral("prompt"), bundle},
+                                                                     {QStringLiteral("provider"), job->provider},
+                                                                     {QStringLiteral("model"), job->model},
+                                                                     {QStringLiteral("capability"), job->capability()},
+                                                                     {QStringLiteral("params"), job->params()},
+                                                                     {QStringLiteral("jobId"), job->id}}}});
+        e.remove(QStringLiteral("approvedTake"));
+        m_project->setStepLabel(tr("Edit result"));
+        m_project->saveEdit(scene, e);
+        emit toast(tr("%1 is ready: review it in the graybox editor and approve to stitch it in.").arg(job->label), QStringLiteral("success"));
+        return;
     } else if (type == QLatin1String("voice")) {
         const QString scene = t.value(QStringLiteral("scene")).toString();
         const int index = t.value(QStringLiteral("index")).toInt(-1);
@@ -1306,6 +1471,8 @@ QString Director::generateTake(const QString &scene, const QString &modelKey, co
         return {};
     }
     QJsonObject params = s.value(QStringLiteral("params")).toObject();
+    if (params.contains(QStringLiteral("duration")))
+        params.insert(QStringLiteral("duration"), m.fitDuration(params.value(QStringLiteral("duration")).toInt()));
     if (!params.contains(QStringLiteral("aspectRatio")))
         params.insert(QStringLiteral("aspectRatio"), m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9")));
     // Frames go to the provider as absolute paths, and only if they are inside the project.
@@ -1387,7 +1554,8 @@ void Director::updateEdit(const QString &scene, const QString &edit, const QVari
     auto e = m_project->edit(scene, edit);
     if (e.isEmpty())
         return;
-    merge(e, fields, {QStringLiteral("instruction"), QStringLiteral("tracks"), QStringLiteral("model")});
+    merge(e, fields, {QStringLiteral("instruction"), QStringLiteral("tracks"), QStringLiteral("model"),
+                      QStringLiteral("sectionIn"), QStringLiteral("sectionOut")});
     m_project->saveEdit(scene, e);
 }
 
@@ -1492,17 +1660,27 @@ void Director::renderEdit(const QString &scene, const QString &edit, bool submit
         setError(tr("Add at least one graybox first."));
         return;
     }
+    // An optional section [sectionIn, sectionOut] of the take: only that part is edited.
+    const double takeDur = m_media->probe(src).duration;
+    double secIn = std::max(0.0, e.value(QStringLiteral("sectionIn")).toDouble(0));
+    double secOut = e.value(QStringLiteral("sectionOut")).toDouble(-1);
+    if (secOut <= secIn || secOut >= takeDur - 0.02)
+        secOut = -1;
+    if (secIn < 0.02)
+        secIn = 0;
+    const bool section = secIn > 0 || secOut > 0;
     const QString rel = QStringLiteral("scenes/%1/edits/%2.masked.mp4").arg(scene, edit);
     m_project->removeContained(rel);
     m_busyEdits.insert(busyKey, 0.0);
     emit busyEditsChanged();
-    MediaTask *t = m_media->renderGraybox(src, tracks, m_project->abs(rel));
+    MediaTask *t = m_media->renderGraybox(src, tracks, m_project->abs(rel), secIn, secOut);
     connect(t, &MediaTask::progressChanged, this, [this, busyKey](double p) {
         m_busyEdits.insert(busyKey, p);
         emit busyEditsChanged();
     });
     const QString root = m_project->root();
-    connect(t, &MediaTask::finished, this, [this, t, scene, edit, rel, submitAfter, modelKey, promptOverride, busyKey, root](bool ok, const QString &err) {
+    connect(t, &MediaTask::finished, this, [this, t, scene, edit, rel, submitAfter, modelKey, promptOverride, busyKey, root,
+                                             section, secIn, secOut](bool ok, const QString &err) {
         t->deleteLater();
         m_busyEdits.remove(busyKey);
         emit busyEditsChanged();
@@ -1514,6 +1692,8 @@ void Director::renderEdit(const QString &scene, const QString &edit, bool submit
         }
         auto e = m_project->edit(scene, edit);
         e.insert(QStringLiteral("rendered"), rel);
+        e.insert(QStringLiteral("renderedSection"), section ? QJsonObject{{QStringLiteral("in"), secIn}, {QStringLiteral("out"), secOut}}
+                                                            : QJsonValue());
         m_project->saveEdit(scene, e);
         if (!submitAfter) {
             emit toast(tr("Graybox video rendered."), QStringLiteral("success"));
@@ -1526,9 +1706,82 @@ void Director::renderEdit(const QString &scene, const QString &edit, bool submit
             b.text = promptOverride;
         submit(key, Cap::VideoEdit, tr("Graybox edit: %1").arg(m_project->scene(scene).value(QStringLiteral("title")).toString()), b,
                {{QStringLiteral("aspectRatio"), m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9"))}},
-               {{QStringLiteral("type"), QStringLiteral("take")}, {QStringLiteral("scene"), scene},
-                {QStringLiteral("parentTake"), e.value(QStringLiteral("take"))}, {QStringLiteral("edit"), edit}});
+               {{QStringLiteral("type"), section ? QStringLiteral("editSection") : QStringLiteral("take")}, {QStringLiteral("scene"), scene},
+                {QStringLiteral("parentTake"), e.value(QStringLiteral("take"))}, {QStringLiteral("edit"), edit},
+                {QStringLiteral("sectionIn"), secIn}, {QStringLiteral("sectionOut"), secOut}});
     });
+}
+
+void Director::approveEdit(const QString &scene, const QString &edit)
+{
+    const auto e = m_project->edit(scene, edit);
+    const QString busyKey = scene + QLatin1Char('/') + edit;
+    const auto result = e.value(QStringLiteral("result")).toObject();
+    if (e.isEmpty() || result.isEmpty() || m_busyEdits.contains(busyKey))
+        return;
+    const QString parent = e.value(QStringLiteral("take")).toString();
+    const auto take = m_project->take(scene, parent);
+    const QString original = m_project->abs(take.value(QStringLiteral("video")).toString());
+    const QString segment = m_project->abs(result.value(QStringLiteral("video")).toString());
+    if (!QFileInfo::exists(original) || !QFileInfo::exists(segment)) {
+        setError(tr("The take or the edited section is missing."));
+        return;
+    }
+    const double in = result.value(QStringLiteral("in")).toDouble();
+    const double out = result.value(QStringLiteral("out")).toDouble(-1);
+    const QString dst = m_project->abs(QStringLiteral("scenes/%1/edits/%2.stitched.mp4").arg(scene, edit));
+    m_busyEdits.insert(busyKey, 0.0);
+    emit busyEditsChanged();
+    MediaTask *t = m_media->stitchSection(original, in, out, segment, dst);
+    connect(t, &MediaTask::progressChanged, this, [this, busyKey](double p) {
+        m_busyEdits.insert(busyKey, p);
+        emit busyEditsChanged();
+    });
+    const QString root = m_project->root();
+    connect(t, &MediaTask::finished, this, [this, t, scene, edit, parent, result, dst, busyKey, root](bool ok, const QString &err) {
+        t->deleteLater();
+        m_busyEdits.remove(busyKey);
+        emit busyEditsChanged();
+        if (m_project->root() != root)
+            return;
+        if (!ok) {
+            setError(tr("Stitching the edit failed: %1").arg(err));
+            return;
+        }
+        const ProbeInfo info = m_media->probe(dst);
+        QJsonObject sidecar = result.value(QStringLiteral("sidecar")).toObject();
+        sidecar.insert(QStringLiteral("parentTake"), parent);
+        sidecar.insert(QStringLiteral("edit"), edit);
+        sidecar.insert(QStringLiteral("section"), QJsonObject{{QStringLiteral("in"), result.value(QStringLiteral("in"))},
+                                                              {QStringLiteral("out"), result.value(QStringLiteral("out"))}});
+        sidecar.insert(QStringLiteral("duration"), info.duration);
+        sidecar.insert(QStringLiteral("width"), info.width);
+        sidecar.insert(QStringLiteral("height"), info.height);
+        sidecar.insert(QStringLiteral("in"), 0.0);
+        sidecar.insert(QStringLiteral("out"), -1.0);
+        m_project->setStepLabel(tr("Approve edit"));
+        const QString id = m_project->addTake(scene, dst, sidecar);
+        if (id.isEmpty())
+            return;
+        auto s = m_project->scene(scene);
+        s.insert(QStringLiteral("selectedTake"), id);
+        m_project->saveScene(s);
+        auto e = m_project->edit(scene, edit);
+        e.insert(QStringLiteral("approvedTake"), id);
+        m_project->saveEdit(scene, e);
+        emit toast(tr("Edit approved: %1 is the take with the section replaced.").arg(id), QStringLiteral("success"));
+    });
+}
+
+void Director::discardEditResult(const QString &scene, const QString &edit)
+{
+    auto e = m_project->edit(scene, edit);
+    const QString video = e.value(QStringLiteral("result")).toObject().value(QStringLiteral("video")).toString();
+    if (video.isEmpty())
+        return;
+    e.remove(QStringLiteral("result"));
+    m_project->setStepLabel(tr("Discard edit result"));
+    m_project->saveEdit(scene, e);
 }
 
 // ===================================================================== timeline
@@ -1837,7 +2090,7 @@ QString Director::extendTake(const QString &scene, const QString &take, const QS
     PromptBundle b = composer.composeExtend(m_project->scene(scene), t.value(QStringLiteral("video")).toString(), instruction, limitsFor(key));
     if (!promptOverride.trimmed().isEmpty())
         b.text = promptOverride;
-    QJsonObject params{{QStringLiteral("duration"), duration},
+    QJsonObject params{{QStringLiteral("duration"), m_registry->model(key).fitDuration(duration)},
                        {QStringLiteral("aspectRatio"), m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9"))},
                        {QStringLiteral("previousJobId"), t.value(QStringLiteral("remoteJobId")).toString()},
                        {QStringLiteral("previousProvider"), t.value(QStringLiteral("provider")).toString()}};

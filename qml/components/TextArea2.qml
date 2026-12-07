@@ -12,13 +12,38 @@ ColumnLayout {
     // Bind model data here (not to `text`): it only updates the editor while it is not focused,
     // so background project changes never clobber what the user is typing.
     property string value: ""
+    // Set once `value` is assigned, i.e. the field mirrors model data.
+    property bool tracksValue: false
+    onValueChanged: { tracksValue = true; sync() }
+    // Shows the model value unless the user has uncommitted typing here.
+    function sync() {
+        if ((tracksValue || key !== undefined) && !dirty && area.text !== value) area.text = value
+    }
+    onDirtyChanged: sync()
+    Component.onCompleted: sync()
+    // Identity of the record this editor shows (e.g. a scene slug). When it changes, an edit in
+    // progress is committed to the record it was typed for (edited's second argument) and the
+    // editor then shows the new record's value.
+    property var key: undefined
+    property var editKey: undefined
+    property bool dirty: false
+    onKeyChanged: { commit(); sync() }
+    function commit() {
+        if (!dirty) return
+        edited(area.text, editKey)
+        dirty = false // after emitting: clearing it re-syncs the text from the model
+    }
+    function markDirty() {
+        if (!dirty) editKey = key
+        dirty = true
+    }
     property alias placeholder: area.placeholderText
     property alias area: area
     property string dictationField: ""   // non-empty enables dictation
     property bool mentions: false        // @character autocomplete
     property int minHeight: 90
     property bool monospace: false
-    signal edited(string text)
+    signal edited(string text, var key)
 
     spacing: 4
 
@@ -42,8 +67,9 @@ ColumnLayout {
             visible: root.dictationField !== ""
             field: root.dictationField
             onTranscribed: (t) => {
+                root.markDirty()
                 area.text = area.text.length > 0 ? area.text.trimEnd() + " " + t : t
-                root.edited(area.text)
+                root.commit()
             }
         }
     }
@@ -67,17 +93,11 @@ ColumnLayout {
             font.pixelSize: Theme.fontBody
             font.family: root.monospace ? Theme.mono : font.family
             background: null
-            property bool dirty: false
             onTextChanged: {
-                if (activeFocus) dirty = true
+                if (activeFocus && text !== root.value) root.markDirty()
                 if (root.mentions) mentionPopup.update()
             }
-            onActiveFocusChanged: {
-                if (!activeFocus && dirty) {
-                    dirty = false
-                    root.edited(text)
-                }
-            }
+            onActiveFocusChanged: if (!activeFocus) root.commit()
             Keys.onPressed: (event) => {
                 if (!mentionPopup.visible) return
                 if (event.key === Qt.Key_Down) { list.incrementCurrentIndex(); event.accepted = true }
@@ -89,13 +109,6 @@ ColumnLayout {
         }
     }
 
-    Binding {
-        target: area
-        property: "text"
-        value: root.value
-        when: !area.activeFocus
-        restoreMode: Binding.RestoreNone
-    }
 
     Popup {
         id: mentionPopup

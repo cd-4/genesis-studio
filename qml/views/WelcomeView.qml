@@ -10,14 +10,18 @@ Rectangle {
     color: Theme.bg
     signal openPreferences()
 
+    property string newLocation: App.projectsLocation
+    readonly property string newName: nameField.text.trim() || qsTr("Untitled Film")
+
     FolderDialog {
         id: newFolder
-        title: qsTr("Choose where to create the project")
-        onAccepted: App.newProject(selectedFolder, nameField.text.trim() || qsTr("Untitled Film"))
+        title: qsTr("Choose where to put the project")
+        currentFolder: App.url(root.newLocation)
+        onAccepted: root.newLocation = App.localPath(selectedFolder)
     }
     FolderDialog {
         id: openFolder
-        title: qsTr("Open a Director project folder")
+        title: qsTr("Open a Genesis Video project folder")
         onAccepted: App.openProject(selectedFolder)
     }
 
@@ -32,7 +36,7 @@ Rectangle {
             spacing: 14
 
             Image { source: "qrc:/qt/qml/Director/resources/icons/director.svg"; sourceSize.width: 72; sourceSize.height: 72 }
-            Text { text: "Director"; color: Theme.text; font.pixelSize: 40; font.weight: Font.Black }
+            Text { text: "Genesis Video"; color: Theme.text; font.pixelSize: 40; font.weight: Font.Black }
             Text {
                 text: qsTr("Make films with generative AI. Define the vibe, design your characters and locations once, and every scene prompt is assembled for you with the right reference sheets.")
                 color: Theme.textDim
@@ -46,13 +50,24 @@ Rectangle {
                 Layout.topMargin: 10
                 title: qsTr("New project")
                 Field { id: nameField; Layout.fillWidth: true; label: qsTr("Name"); placeholder: qsTr("Untitled Film") }
+                Text { text: qsTr("Location"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
                 RowLayout {
-                    AppButton { kind: "primary"; text: qsTr("Choose folder & create"); glyph: "+"; onClicked: newFolder.open() }
-                    AppButton { text: qsTr("Open existing…"); onClicked: openFolder.open() }
+                    Layout.fillWidth: true
+                    Text {
+                        text: root.newLocation
+                        color: Theme.text
+                        elide: Text.ElideMiddle
+                        Layout.fillWidth: true
+                    }
+                    AppButton { compact: true; text: qsTr("Change…"); onClicked: newFolder.open() }
                 }
                 Text {
-                    text: qsTr("A project is a plain folder of JSON and media files, easy to back up or put in git.")
-                    color: Theme.textFaint; font.pixelSize: Theme.fontSmall; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                    text: qsTr("Creates the folder %1").arg(App.projectFolderFor(root.newLocation, root.newName))
+                    color: Theme.textFaint; font.pixelSize: Theme.fontSmall; elide: Text.ElideMiddle; Layout.fillWidth: true
+                }
+                RowLayout {
+                    AppButton { kind: "primary"; text: qsTr("Create project"); glyph: "+"; onClicked: App.newProject(root.newLocation, root.newName) }
+                    AppButton { text: qsTr("Open existing…"); onClicked: openFolder.open() }
                 }
             }
             RowLayout {
@@ -73,31 +88,73 @@ Rectangle {
             title: qsTr("Recent projects")
 
             ListView {
+                id: recentList
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
                 model: App.recentProjects
                 spacing: 4
+                focus: true
+                currentIndex: 0
+                keyNavigationEnabled: true
+                Keys.onReturnPressed: if (currentIndex >= 0 && count > 0) App.openProject(model[currentIndex].path)
+                Keys.onEnterPressed: if (currentIndex >= 0 && count > 0) App.openProject(model[currentIndex].path)
+                Component.onCompleted: forceActiveFocus()
                 delegate: ItemDelegate {
-                    required property string modelData
+                    id: entry
+                    required property var modelData
+                    required property int index
+                    readonly property bool latest: index === 0
                     width: ListView.view.width
-                    height: 52
-                    onClicked: App.openProject(modelData)
-                    background: Rectangle { radius: Theme.radius; color: parent.hovered ? Theme.hover : "transparent" }
+                    height: latest ? 68 : 54
+                    onClicked: App.openProject(modelData.path)
+                    background: Rectangle {
+                        radius: Theme.radius
+                        color: entry.hovered ? Theme.hover : entry.latest ? Theme.raised : "transparent"
+                        border.width: entry.ListView.isCurrentItem && recentList.activeFocus ? 1 : 0
+                        border.color: Theme.accent
+                    }
                     contentItem: RowLayout {
+                        spacing: 10
                         ColumnLayout {
                             spacing: 2
                             Layout.fillWidth: true
-                            Text { text: modelData.split(/[\\/]/).pop(); color: Theme.text; font.pixelSize: Theme.fontBody; font.weight: Font.DemiBold }
-                            Text { text: modelData; color: Theme.textFaint; font.pixelSize: Theme.fontSmall; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    text: entry.modelData.name
+                                    color: Theme.text
+                                    font.pixelSize: entry.latest ? Theme.fontLarge : Theme.fontBody
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text { text: entry.modelData.ago; color: Theme.textDim; font.pixelSize: Theme.fontSmall }
+                            }
+                            Text {
+                                text: entry.modelData.path
+                                color: Theme.textFaint
+                                font.pixelSize: Theme.fontSmall
+                                elide: Text.ElideMiddle
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                visible: entry.latest
+                                text: qsTr("Last worked on · press Enter to open")
+                                color: Theme.accent
+                                font.pixelSize: Theme.fontSmall
+                            }
                         }
-                        AppButton { compact: true; kind: "ghost"; glyph: "✕"; onClicked: App.forgetRecent(modelData) }
+                        AppButton {
+                            compact: true; kind: "ghost"; glyph: "✕"
+                            onClicked: App.forgetRecent(entry.modelData.path)
+                        }
                     }
                 }
                 Text {
                     anchors.centerIn: parent
                     visible: parent.count === 0
-                    text: qsTr("No recent projects yet.")
+                    text: qsTr("No projects yet. Create one to get started.")
                     color: Theme.textFaint
                 }
             }

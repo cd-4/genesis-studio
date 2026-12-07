@@ -1,4 +1,4 @@
-# Contributing to Director
+# Contributing to Genesis Video
 
 Thanks for helping! A few guidelines:
 
@@ -10,9 +10,9 @@ See the build instructions in the [README](README.md). After building, run the t
 ctest --test-dir build --output-on-failure
 ```
 
-- The UI smoke test (`Director --smoke-test`) opens a demo project offscreen, visits every view and
+- The UI smoke test (`GenesisVideo --smoke-test`) opens a demo project offscreen, visits every view and
   dialog, and fails on any QML warning. Keep it green.
-- `Director --demo /tmp/demo --view scenes` opens a sample project, which is handy for UI work.
+- `GenesisVideo --demo /tmp/demo --view scenes` opens a sample project, which is handy for UI work.
 - To try generation without API keys, pick the **Mock** models in Preferences → Default models.
 
 ## Code layout and style

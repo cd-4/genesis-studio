@@ -1,6 +1,6 @@
 # Project format
 
-A Director project is a plain folder. Metadata is pretty-printed JSON with a `schemaVersion`, and
+A Genesis Video project is a plain folder. Metadata is pretty-printed JSON with a `schemaVersion`, and
 media are ordinary files. Paths inside JSON are **relative to the project root**. Folder names are
 the ids ("slugs") of characters, outfits, locations and scenes.
 

@@ -95,14 +95,12 @@ Item {
             }
             RowLayout {
                 ModelPicker { id: extendModel; Layout.fillWidth: true; label: qsTr("Model"); capability: "videoExtend"; onPicked: (k) => value = k }
-                ColumnLayout {
-                    Text { text: qsTr("Add"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
-                    ComboBox {
-                        readonly property var opts: [3, 5, 8, 10]
-                        model: opts.map(d => d + " s")
-                        currentIndex: 1
-                        onActivated: (i) => extendDialog.duration = opts[i]
-                    }
+                DurationSlider {
+                    Layout.preferredWidth: 200
+                    label: qsTr("Add")
+                    model: extendModel.value || App.defaultModel("videoExtend")
+                    value: extendDialog.duration
+                    onMoved: (s) => extendDialog.duration = s
                 }
             }
         }
@@ -197,7 +195,7 @@ Item {
             Layout.alignment: Qt.AlignCenter
             glyph: "▣"
             title: qsTr("No scenes yet")
-            text: qsTr("A scene is one generated clip. Describe what happens, mention characters with @Name, pick the location, and Director builds the VIBE / CHARACTERS / SETTING / SCENE prompt with the right reference sheets.")
+            text: qsTr("A scene is one generated clip. Describe what happens, mention characters with @Name, pick the location, and Genesis Video builds the VIBE / CHARACTERS / SETTING / SCENE prompt with the right reference sheets.")
             AppButton { kind: "primary"; text: qsTr("New scene"); onClicked: App.currentScene = App.addScene("") }
         }
 
@@ -222,8 +220,9 @@ Item {
                         Layout.fillWidth: true
                         input.font.pixelSize: Theme.fontTitle
                         input.font.weight: Font.Bold
+                        key: root.selected
                         value: root.scene ? root.scene.title : ""
-                        onEdited: (t) => root.update({ title: t })
+                        onEdited: (t, k) => App.updateScene(k, { title: t })
                     }
                     AppButton { kind: "danger"; text: qsTr("Delete scene"); onClicked: App.removeScene(root.selected) }
                 }
@@ -383,8 +382,9 @@ Item {
                         mentions: true
                         dictationField: "scene:" + root.selected
                         placeholder: qsTr("e.g. @Bill:courtroom paces in front of the jury, then slams a folder on the table. Slow push-in, low angle.")
+                        key: root.selected
                         value: root.scene ? (root.scene.description || "") : ""
-                        onEdited: (t) => root.update({ description: t })
+                        onEdited: (t, k) => App.updateScene(k, { description: t })
                     }
 
                     Text { text: qsTr("Cast (from the cast list and names found in the text)"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
@@ -471,8 +471,9 @@ Item {
                             Layout.fillWidth: true
                             label: qsTr("Extra style for this scene (added to the vibe)")
                             placeholder: qsTr("e.g. flashback: desaturated, soft focus")
+                            key: root.selected
                             value: root.scene ? (root.scene.vibeExtra || "") : ""
-                            onEdited: (t) => root.update({ vibeExtra: t })
+                            onEdited: (t, k) => App.updateScene(k, { vibeExtra: t })
                         }
                     }
                 }
@@ -587,15 +588,11 @@ Item {
                             value: root.scene ? (root.scene.model || "") : ""
                             onPicked: (k) => root.update({ model: k })
                         }
-                        ColumnLayout {
-                            spacing: 4
-                            Text { text: qsTr("Duration"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
-                            ComboBox {
-                                readonly property var opts: [4, 5, 6, 8, 10, 15]
-                                model: opts.map(d => d + " s")
-                                currentIndex: Math.max(0, opts.indexOf(root.scene && root.scene.params ? (root.scene.params.duration || 8) : 8))
-                                onActivated: (i) => root.update({ params: Object.assign({}, root.scene.params || {}, { duration: opts[i] }) })
-                            }
+                        DurationSlider {
+                            Layout.preferredWidth: 220
+                            model: root.scene && root.scene.model ? root.scene.model : App.defaultModel("video")
+                            value: root.scene && root.scene.params ? (root.scene.params.duration || 8) : 8
+                            onMoved: (s) => root.update({ params: Object.assign({}, root.scene.params || {}, { duration: s }) })
                         }
                         ColumnLayout {
                             spacing: 4

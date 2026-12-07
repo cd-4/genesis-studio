@@ -186,7 +186,7 @@ Item {
             Layout.alignment: Qt.AlignCenter
             glyph: "◉"
             title: qsTr("Face and body mapping")
-            text: qsTr("Record yourself (or import a clip) doing the action or expression a character should perform. Attach it to a scene: models that accept a driving video use it directly; for others, Director sends extracted pose frames.")
+            text: qsTr("Record yourself (or import a clip) doing the action or expression a character should perform. Attach it to a scene: models that accept a driving video use it directly; for others, Genesis Video sends extracted pose frames.")
             AppButton { kind: "primary"; text: qsTr("Record with webcam"); onClicked: recordDialog.open() }
             AppButton { text: qsTr("Import video…"); onClicked: importDialog.open() }
         }
@@ -220,8 +220,9 @@ Item {
                     Field {
                         Layout.preferredWidth: 220
                         label: qsTr("Name")
+                        key: root.selected
                         value: root.perf ? root.perf.name : ""
-                        onEdited: (t) => App.updatePerformance(root.selected, { name: t })
+                        onEdited: (t, k) => App.updatePerformance(k, { name: t })
                     }
                     ColumnLayout {
                         spacing: 4

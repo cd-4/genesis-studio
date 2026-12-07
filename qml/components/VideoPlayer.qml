@@ -8,7 +8,10 @@ import Director
 // displayed video frame (overlay.width/height = the frame, not the letterboxed area).
 ColumnLayout {
     id: root
-    property alias source: player.source
+    // Only hand the player a source that actually changed: MediaPlayer stops and rewinds on every
+    // assignment, even of the same URL, and bindings re-assign whenever the model refreshes.
+    property url source
+    onSourceChanged: if (player.source.toString() !== source.toString()) player.source = source
     property alias player: player
     property alias overlay: overlayItem
     property bool loop: false

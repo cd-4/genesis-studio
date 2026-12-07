@@ -13,10 +13,11 @@ Item {
 
     Connections {
         target: App
-        function onToast(message, kind) {
-            toasts.append({ message: message, kind: kind, stamp: Date.now() })
-            if (toasts.count > 5) toasts.remove(0)
-        }
+        function onToast(message, kind) { root.show(message, kind) }
+    }
+    function show(message, kind) {
+        toasts.append({ message: message, kind: kind, stamp: Date.now() })
+        if (toasts.count > 5) toasts.remove(0)
     }
     Timer {
         interval: 1000; repeat: true; running: toasts.count > 0

@@ -15,7 +15,7 @@
     <key>CFBundleName</key>
     <string>${MACOSX_BUNDLE_BUNDLE_NAME}</string>
     <key>CFBundleDisplayName</key>
-    <string>Director</string>
+    <string>Genesis Video</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -31,8 +31,8 @@
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSCameraUsageDescription</key>
-    <string>Director records performance reference videos with your camera.</string>
+    <string>Genesis Video records performance reference videos with your camera.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Director records your voice for dictation and performance videos.</string>
+    <string>Genesis Video records your voice for dictation and performance videos.</string>
 </dict>
 </plist>

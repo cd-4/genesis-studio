@@ -30,7 +30,7 @@ void collectQmlProblems(QtMsgType type, const QMessageLogContext &ctx, const QSt
 // Builds a small project so every view renders with real content.
 void seedDemoProject(director::Director &core, const QString &dir)
 {
-    core.newProject(dir, QStringLiteral("Smoke Test"));
+    core.createProjectAt(dir, QStringLiteral("Smoke Test"));
     core.setVibeText(QStringLiteral("1940s film noir, high-contrast black and white."));
     const QString bill = core.addCharacter(QStringLiteral("Bill"));
     core.updateCharacter(bill, {{QStringLiteral("description"), QStringLiteral("Tall detective in a trench coat.")}});
@@ -51,7 +51,9 @@ int main(int argc, char *argv[])
 {
     QGuiApplication::setOrganizationName(QStringLiteral("cd-4"));
     QGuiApplication::setOrganizationDomain(QStringLiteral("cd-4.github.io"));
+    // "Director" is the internal name: settings and keychain entries are stored under it.
     QGuiApplication::setApplicationName(QStringLiteral("Director"));
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("Genesis Video"));
     QGuiApplication::setApplicationVersion(QStringLiteral(DIRECTOR_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("io.github.cd_4.Director"));
 
@@ -59,7 +61,7 @@ int main(int argc, char *argv[])
     app.setWindowIcon(QIcon(QStringLiteral(":/qt/qml/Director/resources/icons/director.svg")));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Director: an AI-forward video editor"));
+    parser.setApplicationDescription(QStringLiteral("Genesis Video: an AI-forward video editor"));
     parser.addHelpOption();
     parser.addVersionOption();
     QCommandLineOption screenshot(QStringLiteral("screenshot"),

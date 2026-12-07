@@ -30,6 +30,7 @@ add_library(directorcore STATIC
     secrets/secretstore.cpp secrets/secretstore.h
     chat/chatsession.cpp chat/chatsession.h
     app/director.cpp app/director.h
+    app/scrollspeed.cpp app/scrollspeed.h
 )
 target_include_directories(directorcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(directorcore PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Multimedia)
