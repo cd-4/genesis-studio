@@ -108,7 +108,7 @@ Director::Director(const QString &configDir, QObject *parent)
     });
     connect(m_project, &Project::historyChanged, this, &Director::historyChanged);
     m_scroll = new ScrollSpeed(this);
-    m_scroll->setFactor(QSettings().value(QStringLiteral("scrollSpeed"), 1.0).toDouble());
+    m_scroll->setFactor(QSettings().value(QStringLiteral("scrollSpeed"), ScrollSpeed::DefaultFactor).toDouble());
     QCoreApplication::instance()->installEventFilter(m_scroll);
     // Editing a project counts as working on it (recorded at most once a minute).
     connect(m_project, &Project::historyChanged, this, [this] {
@@ -1004,9 +1004,28 @@ void Director::onJobFinished(Job *job)
         if (t.contains(QStringLiteral("extends")))
             sidecar.insert(QStringLiteral("extends"), t.value(QStringLiteral("extends")));
         m_project->setStepLabel(tr("New take"));
-        const QString id = m_project->addTake(scene, first, sidecar);
         const QString extended = t.value(QStringLiteral("extends")).toString();
-        if (!id.isEmpty() && !extended.isEmpty()) {
+        if (!extended.isEmpty()) {
+            // A continuation is the next shot: a new cut right after the one it continues.
+            auto s = SceneCuts::materialize(m_project->scene(scene));
+            const QString from = SceneCuts::of(s, m_project->take(scene, extended));
+            QJsonArray cuts = s.value(QStringLiteral("cuts")).toArray();
+            const QString cutId = SceneCuts::newId(cuts);
+            const QString fromTitle = SceneCuts::find(s, from).value(QStringLiteral("title")).toString();
+            cuts.insert(SceneCuts::indexOf(cuts, from) + 1,
+                        QJsonObject{{QStringLiteral("id"), cutId},
+                                    {QStringLiteral("title"), fromTitle.isEmpty() ? tr("Continued") : tr("%1 (continued)").arg(fromTitle)},
+                                    {QStringLiteral("description"), t.value(QStringLiteral("instruction")).toString()},
+                                    {QStringLiteral("params"), QJsonObject()},
+                                    {QStringLiteral("selectedTake"), QString()}});
+            s.insert(QStringLiteral("cuts"), cuts);
+            m_project->saveScene(s);
+            sidecar.insert(QStringLiteral("cut"), cutId);
+        } else if (!t.value(QStringLiteral("cut")).toString().isEmpty()) {
+            sidecar.insert(QStringLiteral("cut"), t.value(QStringLiteral("cut")));
+        }
+        const QString id = m_project->addTake(scene, first, sidecar);
+        if (!id.isEmpty() && !extended.isEmpty() && !Cut::isImplicit(m_project->scene(scene))) {
             // Put the continuation right after the clip it continues.
             QJsonArray clips = materializedClips(scene);
             QString after;
@@ -1018,11 +1037,8 @@ void Director::onJobFinished(Job *job)
             s.insert(QStringLiteral("clips"), clips);
             m_project->saveScene(s);
         }
-        if (!id.isEmpty() && t.value(QStringLiteral("select")).toBool(true)) {
-            auto s = m_project->scene(scene);
-            s.insert(QStringLiteral("selectedTake"), id);
-            m_project->saveScene(s);
-        }
+        if (!id.isEmpty() && t.value(QStringLiteral("select")).toBool(true))
+            chooseTake(scene, id, false); // shown if its cut is the one being worked on
     } else if (type == QLatin1String("editSection")) {
         // Held on the edit for review; approveEdit stitches it into the take.
         const QString scene = t.value(QStringLiteral("scene")).toString();
@@ -1038,13 +1054,14 @@ void Director::onJobFinished(Job *job)
                  QJsonObject{{QStringLiteral("video"), rel},
                              {QStringLiteral("in"), t.value(QStringLiteral("sectionIn"))},
                              {QStringLiteral("out"), t.value(QStringLiteral("sectionOut"))},
+                             {QStringLiteral("length"), m_media->probe(m_project->abs(rel)).duration},
                              {QStringLiteral("sidecar"), QJsonObject{{QStringLiteral("prompt"), bundle},
                                                                      {QStringLiteral("provider"), job->provider},
                                                                      {QStringLiteral("model"), job->model},
                                                                      {QStringLiteral("capability"), job->capability()},
                                                                      {QStringLiteral("params"), job->params()},
                                                                      {QStringLiteral("jobId"), job->id}}}});
-        e.remove(QStringLiteral("approvedTake"));
+        e.remove(QStringLiteral("approved"));
         m_project->setStepLabel(tr("Edit result"));
         m_project->saveEdit(scene, e);
         emit toast(tr("%1 is ready: review it in the graybox editor and approve to stitch it in.").arg(job->label), QStringLiteral("success"));
@@ -1410,9 +1427,25 @@ void Director::updateScene(const QString &slug, const QVariantMap &fields)
 
 void Director::removeScene(const QString &slug)
 {
+    const QString title = m_project->scene(slug).value(QStringLiteral("title")).toString();
+    // Show the neighbouring scene rather than an empty editor.
+    QString next;
+    if (m_currentScene == slug) {
+        const auto list = m_project->scenes();
+        for (int i = 0; i < list.size(); ++i)
+            if (list[i].value(kSlug).toString() == slug) {
+                if (i + 1 < list.size())
+                    next = list[i + 1].value(kSlug).toString();
+                else if (i > 0)
+                    next = list[i - 1].value(kSlug).toString();
+                break;
+            }
+    }
+    m_project->setStepLabel(tr("Delete scene %1").arg(title));
+    if (!m_project->removeScene(slug))
+        return;
     if (m_currentScene == slug)
-        setCurrentScene({});
-    m_project->removeScene(slug);
+        setCurrentScene(next);
 }
 
 void Director::moveScene(const QString &slug, int index) { m_project->moveScene(slug, index); }
@@ -1441,22 +1474,40 @@ QVariantList Director::mentionSuggestions(const QString &prefix) const
 QVariantList Director::resolveCast(const QString &scene) const
 {
     PromptComposer composer(*m_project, *m_templates);
-    return composer.resolveCast(m_project->scene(scene)).toVariantList();
+    return composer.resolveCast(sceneForCut(m_project->scene(scene), {})).toVariantList();
 }
 
-QVariantMap Director::composeScene(const QString &scene, const QString &modelKey)
+QJsonObject Director::sceneForCut(const QJsonObject &scene, const QString &cut) const
 {
-    const auto s = m_project->scene(scene);
+    // The scene as one cut sees it: the cut's shot description, and its params over the scene's.
+    const QJsonObject c = SceneCuts::find(scene, cut.isEmpty() ? SceneCuts::current(scene) : cut);
+    QJsonObject s = scene;
+    s.insert(QStringLiteral("shot"), c.value(QStringLiteral("description")).toString());
+    QJsonObject params = scene.value(QStringLiteral("params")).toObject();
+    params.remove(QStringLiteral("firstFrame")); // frames belong to cuts
+    params.remove(QStringLiteral("lastFrame"));
+    const QJsonObject own = c.value(QStringLiteral("params")).toObject();
+    for (auto it = own.begin(); it != own.end(); ++it)
+        params.insert(it.key(), it.value());
+    s.insert(QStringLiteral("params"), params);
+    return s;
+}
+
+QVariantMap Director::composeScene(const QString &scene, const QString &modelKey, const QString &cut)
+{
+    const auto s = sceneForCut(m_project->scene(scene), cut);
     const QString key = resolveModel(Cap::Video, modelKey.isEmpty() ? s.value(QStringLiteral("model")).toString() : modelKey);
     PromptComposer composer(*m_project, *m_templates);
     return bundleToVariant(composer.composeScene(s, limitsFor(key)), key);
 }
 
-QString Director::generateTake(const QString &scene, const QString &modelKey, const QString &promptOverride)
+QString Director::generateTake(const QString &scene, const QString &modelKey, const QString &promptOverride, const QString &cutId)
 {
-    const auto s = m_project->scene(scene);
-    if (s.isEmpty())
+    const auto whole = m_project->scene(scene);
+    if (whole.isEmpty())
         return {};
+    const QString cut = cutId.isEmpty() ? SceneCuts::current(whole) : cutId;
+    const auto s = sceneForCut(whole, cut);
     const QString key = resolveModel(Cap::Video, modelKey.isEmpty() ? s.value(QStringLiteral("model")).toString() : modelKey);
     PromptComposer composer(*m_project, *m_templates);
     PromptBundle b = composer.composeScene(s, limitsFor(key));
@@ -1482,16 +1533,145 @@ QString Director::generateTake(const QString &scene, const QString &modelKey, co
         params.insert(QStringLiteral("firstFrame"), f);
     if (const QString f = m_project->containedAbs(b.lastFrame); !f.isEmpty())
         params.insert(QStringLiteral("lastFrame"), f);
-    return submit(key, cap, tr("Take: %1").arg(s.value(QStringLiteral("title")).toString()), b, params,
-                  {{QStringLiteral("type"), QStringLiteral("take")}, {QStringLiteral("scene"), scene}});
+    const QString cutTitle = SceneCuts::find(whole, cut).value(QStringLiteral("title")).toString();
+    return submit(key, cap,
+                  cutTitle.isEmpty() ? tr("Take: %1").arg(s.value(QStringLiteral("title")).toString())
+                                     : tr("Take: %1 · %2").arg(s.value(QStringLiteral("title")).toString(), cutTitle),
+                  b, params, {{QStringLiteral("type"), QStringLiteral("take")}, {QStringLiteral("scene"), scene}, {QStringLiteral("cut"), cut}});
 }
 
-void Director::selectTake(const QString &scene, const QString &take)
+void Director::selectTake(const QString &scene, const QString &take) { chooseTake(scene, take); }
+
+void Director::chooseTake(const QString &scene, const QString &take, bool show)
+{
+    auto s = m_project->scene(scene);
+    const auto t = m_project->take(scene, take);
+    if (s.isEmpty() || t.isEmpty())
+        return;
+    const QString cut = SceneCuts::of(s, t);
+    s = SceneCuts::materialize(s);
+    if (show)
+        s.insert(QStringLiteral("currentCut"), cut);
+    const QString before = SceneCuts::find(s, cut).value(QStringLiteral("selectedTake")).toString();
+    s = SceneCuts::choose(s, cut, take);
+    // In a hand-edited sequence, the cut's clips switch to the new take.
+    QJsonArray clips = s.value(QStringLiteral("clips")).toArray();
+    if (!clips.isEmpty() && before != take) {
+        QList<int> mine;
+        for (int i = 0; i < clips.size(); ++i)
+            if (SceneCuts::of(s, m_project->take(scene, clips[i].toObject().value(QStringLiteral("take")).toString())) == cut)
+                mine << i;
+        if (!mine.isEmpty()) {
+            QJsonObject c = Cut::makeClip(take, t.value(QStringLiteral("in")).toDouble(0), t.value(QStringLiteral("out")).toDouble(-1));
+            c.insert(QStringLiteral("id"), clips[mine.first()].toObject().value(QStringLiteral("id")));
+            clips[mine.first()] = c;
+            for (int k = int(mine.size()) - 1; k > 0; --k)
+                clips.removeAt(mine[k]);
+            s.insert(QStringLiteral("clips"), clips);
+        }
+    }
+    m_project->saveScene(s);
+}
+
+QVariantList Director::sceneCuts(const QString &scene) const
+{
+    const auto s = m_project->scene(scene);
+    if (s.isEmpty())
+        return {};
+    QHash<QString, int> counts;
+    for (const auto &tv : s.value(QStringLiteral("takes")).toArray())
+        ++counts[SceneCuts::of(s, tv.toObject())];
+    QVariantList out;
+    const QString current = SceneCuts::current(s);
+    for (const auto &cv : SceneCuts::list(s)) {
+        QVariantMap m = cv.toObject().toVariantMap();
+        m.insert(QStringLiteral("takeCount"), counts.value(m.value(QStringLiteral("id")).toString()));
+        m.insert(QStringLiteral("current"), m.value(QStringLiteral("id")).toString() == current);
+        const auto t = m_project->take(scene, m.value(QStringLiteral("selectedTake")).toString());
+        m.insert(QStringLiteral("video"), t.value(QStringLiteral("video")).toString());
+        m.insert(QStringLiteral("duration"), t.isEmpty() ? 0.0 : takeDuration(scene, t.value(QStringLiteral("id")).toString()));
+        out << m;
+    }
+    return out;
+}
+
+QString Director::addCut(const QString &scene, const QString &afterCut)
 {
     auto s = m_project->scene(scene);
     if (s.isEmpty())
+        return {};
+    s = SceneCuts::materialize(s);
+    QJsonArray cuts = s.value(QStringLiteral("cuts")).toArray();
+    const QString id = SceneCuts::newId(cuts);
+    const int after = SceneCuts::indexOf(cuts, afterCut.isEmpty() ? SceneCuts::current(s) : afterCut);
+    cuts.insert(after < 0 ? cuts.size() : after + 1,
+                QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("title"), QString()}, {QStringLiteral("description"), QString()},
+                            {QStringLiteral("params"), QJsonObject()}, {QStringLiteral("selectedTake"), QString()}});
+    s.insert(QStringLiteral("cuts"), cuts);
+    s.insert(QStringLiteral("currentCut"), id);
+    s.insert(QStringLiteral("selectedTake"), QString());
+    m_project->setStepLabel(tr("Add cut"));
+    m_project->saveScene(s);
+    return id;
+}
+
+void Director::updateCut(const QString &scene, const QString &cut, const QVariantMap &fields)
+{
+    const auto s = m_project->scene(scene);
+    QJsonObject c = SceneCuts::find(s, cut);
+    if (c.isEmpty())
         return;
-    s.insert(QStringLiteral("selectedTake"), take);
+    merge(c, fields, {QStringLiteral("title"), QStringLiteral("description"), QStringLiteral("params")});
+    m_project->saveScene(SceneCuts::replace(s, cut, c));
+}
+
+void Director::removeCut(const QString &scene, const QString &cut)
+{
+    auto s = m_project->scene(scene);
+    QJsonArray cuts = SceneCuts::list(s);
+    const int i = SceneCuts::indexOf(cuts, cut);
+    if (i < 0 || cuts.size() < 2)
+        return; // a scene keeps at least one cut
+    m_project->setStepLabel(tr("Delete cut"));
+    // Its takes go too (to the trash, so undo brings them back).
+    for (const auto &tv : s.value(QStringLiteral("takes")).toArray())
+        if (SceneCuts::of(s, tv.toObject()) == cut)
+            m_project->removeTake(scene, tv.toObject().value(QStringLiteral("id")).toString());
+    s = SceneCuts::materialize(m_project->scene(scene));
+    cuts = s.value(QStringLiteral("cuts")).toArray();
+    cuts.removeAt(SceneCuts::indexOf(cuts, cut));
+    s.insert(QStringLiteral("cuts"), cuts);
+    if (s.value(QStringLiteral("currentCut")).toString() == cut) {
+        const auto next = cuts[std::min<int>(i, int(cuts.size()) - 1)].toObject();
+        s.insert(QStringLiteral("currentCut"), next.value(QStringLiteral("id")));
+        s.insert(QStringLiteral("selectedTake"), next.value(QStringLiteral("selectedTake")));
+    }
+    m_project->saveScene(s);
+}
+
+void Director::moveCut(const QString &scene, const QString &cut, int index)
+{
+    auto s = SceneCuts::materialize(m_project->scene(scene));
+    QJsonArray cuts = s.value(QStringLiteral("cuts")).toArray();
+    const int i = SceneCuts::indexOf(cuts, cut);
+    if (i < 0 || i == index)
+        return;
+    const QJsonValue c = cuts.takeAt(i);
+    cuts.insert(std::clamp(index, 0, int(cuts.size())), c);
+    s.insert(QStringLiteral("cuts"), cuts);
+    m_project->setStepLabel(tr("Move cut"));
+    m_project->saveScene(s);
+}
+
+void Director::selectCut(const QString &scene, const QString &cut)
+{
+    auto s = m_project->scene(scene);
+    const QJsonObject c = SceneCuts::find(s, cut);
+    if (c.isEmpty() || (SceneCuts::current(s) == cut && s.contains(QStringLiteral("cuts"))))
+        return;
+    s = SceneCuts::materialize(s);
+    s.insert(QStringLiteral("currentCut"), cut);
+    s.insert(QStringLiteral("selectedTake"), c.value(QStringLiteral("selectedTake")));
     m_project->saveScene(s);
 }
 
@@ -1525,6 +1705,56 @@ void Director::updateTake(const QString &scene, const QString &take, const QVari
     m_project->saveTake(scene, t);
 }
 
+void Director::trimTake(const QString &scene, const QString &take, double in, double out)
+{
+    auto t = m_project->take(scene, take);
+    if (t.isEmpty())
+        return;
+    const double dur = takeDuration(scene, take);
+    // Reuse the clip trim rules (minimum length, clamped to the video).
+    const QJsonObject probe = Cut::makeClip(take, 0, -1);
+    const QJsonObject trimmed = Cut::trim(QJsonArray{probe}, probe.value(QStringLiteral("id")).toString(), in, out, dur)[0].toObject();
+    in = trimmed.value(QStringLiteral("in")).toDouble();
+    out = trimmed.value(QStringLiteral("out")).toDouble(-1);
+    if (dur > 0 && out >= dur - 0.01)
+        out = -1; // to the end
+    const double oldIn = t.value(QStringLiteral("in")).toDouble(0);
+    const double oldOut = t.value(QStringLiteral("out")).toDouble(-1);
+    if (std::abs(oldIn - in) < 0.001 && std::abs(oldOut - out) < 0.001)
+        return;
+
+    m_project->endStep();
+    m_project->setStepLabel(in < 0.001 && out < 0 ? tr("Clear trim") : tr("Trim take"));
+    t.insert(QStringLiteral("in"), in);
+    t.insert(QStringLiteral("out"), out);
+    m_project->saveTake(scene, t);
+
+    // A hand-made sequence keeps its own clip trims; clips still using the take's old trim follow.
+    auto s = m_project->scene(scene);
+    QJsonArray clips = s.value(QStringLiteral("clips")).toArray();
+    bool changed = false;
+    const auto same = [](double a, double b) { return (a < 0 && b < 0) || std::abs(a - b) < 0.001; };
+    for (int i = 0; i < clips.size(); ++i) {
+        auto c = clips[i].toObject();
+        if (c.value(QStringLiteral("take")).toString() != take)
+            continue;
+        const double cOut = c.value(QStringLiteral("out")).toDouble(-1);
+        const bool oldWasEnd = oldOut < 0 || (dur > 0 && oldOut >= dur - 0.01);
+        if (!same(c.value(QStringLiteral("in")).toDouble(), oldIn)
+            || !(same(cOut, oldOut) || (oldWasEnd && (cOut < 0 || (dur > 0 && cOut >= dur - 0.01)))))
+            continue;
+        c.insert(QStringLiteral("in"), in);
+        c.insert(QStringLiteral("out"), out);
+        clips[i] = c;
+        changed = true;
+    }
+    if (changed) {
+        s.insert(QStringLiteral("clips"), clips);
+        m_project->saveScene(s);
+    }
+    m_project->endStep();
+}
+
 QString Director::generateVoiceLine(const QString &scene, int dialogueIndex, const QString &modelKey)
 {
     const auto s = m_project->scene(scene);
@@ -1546,7 +1776,8 @@ QString Director::generateVoiceLine(const QString &scene, int dialogueIndex, con
 
 QString Director::createEdit(const QString &scene, const QString &take)
 {
-    return m_project->addEdit(scene, take);
+    // Edits apply to the original take; stitched takes are just choices between them.
+    return m_project->addEdit(scene, baseTake(scene, take));
 }
 
 void Director::updateEdit(const QString &scene, const QString &edit, const QVariantMap &fields)
@@ -1679,8 +1910,9 @@ void Director::renderEdit(const QString &scene, const QString &edit, bool submit
         emit busyEditsChanged();
     });
     const QString root = m_project->root();
+    const double editLength = (secOut > 0 ? secOut : takeDur) - secIn;
     connect(t, &MediaTask::finished, this, [this, t, scene, edit, rel, submitAfter, modelKey, promptOverride, busyKey, root,
-                                             section, secIn, secOut](bool ok, const QString &err) {
+                                             section, secIn, secOut, editLength](bool ok, const QString &err) {
         t->deleteLater();
         m_busyEdits.remove(busyKey);
         emit busyEditsChanged();
@@ -1705,40 +1937,194 @@ void Director::renderEdit(const QString &scene, const QString &edit, bool submit
         if (!promptOverride.trimmed().isEmpty())
             b.text = promptOverride;
         submit(key, Cap::VideoEdit, tr("Graybox edit: %1").arg(m_project->scene(scene).value(QStringLiteral("title")).toString()), b,
-               {{QStringLiteral("aspectRatio"), m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9"))}},
-               {{QStringLiteral("type"), section ? QStringLiteral("editSection") : QStringLiteral("take")}, {QStringLiteral("scene"), scene},
+               // Edit models keep the input's length; video models asked to edit need one.
+               {{QStringLiteral("aspectRatio"), m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9"))},
+                {QStringLiteral("duration"), m_registry->model(key).fitDuration(int(std::ceil(editLength - 0.01)))}},
+               // Whole-take edits are a section covering the whole take: the result is held on the
+               // edit for review either way, and approving it makes the new take.
+               {{QStringLiteral("type"), QStringLiteral("editSection")}, {QStringLiteral("scene"), scene},
                 {QStringLiteral("parentTake"), e.value(QStringLiteral("take"))}, {QStringLiteral("edit"), edit},
                 {QStringLiteral("sectionIn"), secIn}, {QStringLiteral("sectionOut"), secOut}});
     });
 }
 
-void Director::approveEdit(const QString &scene, const QString &edit)
+namespace {
+// A result that replaces the whole take rather than a section of it.
+bool isWholeTake(const QJsonObject &result)
 {
-    const auto e = m_project->edit(scene, edit);
-    const QString busyKey = scene + QLatin1Char('/') + edit;
-    const auto result = e.value(QStringLiteral("result")).toObject();
-    if (e.isEmpty() || result.isEmpty() || m_busyEdits.contains(busyKey))
+    return result.value(QStringLiteral("in")).toDouble() < 0.01 && result.value(QStringLiteral("out")).toDouble(-1) < 0;
+}
+
+// [in, out] of a section edit's result, with out < 0 resolved to `length`.
+QPair<double, double> sectionRange(const QJsonObject &result, double length)
+{
+    const double in = result.value(QStringLiteral("in")).toDouble();
+    double out = result.value(QStringLiteral("out")).toDouble(-1);
+    if (out <= in)
+        out = length;
+    return {in, out};
+}
+} // namespace
+
+QString Director::baseTake(const QString &scene, const QString &take) const
+{
+    const QString base = m_project->take(scene, take).value(QStringLiteral("base")).toString();
+    return base.isEmpty() ? take : base;
+}
+
+QVariantList Director::takeSections(const QString &scene, const QString &take) const
+{
+    const QString base = baseTake(scene, take);
+    const double baseLen = takeDuration(scene, base);
+    QStringList chosen;
+    for (const auto &v : m_project->take(scene, take).value(QStringLiteral("sections")).toArray())
+        chosen << v.toObject().value(QStringLiteral("edit")).toString();
+
+    // Approved section edits of the base take, grouped where they overlap.
+    struct Option { QString edit; double in, out, length; QString label; };
+    QList<Option> opts;
+    for (const auto &ev : m_project->scene(scene).value(QStringLiteral("edits")).toArray()) {
+        const auto e = m_project->edit(scene, ev.toObject().value(QStringLiteral("id")).toString());
+        const auto result = e.value(QStringLiteral("result")).toObject();
+        if (e.value(QStringLiteral("take")).toString() != base || !e.value(QStringLiteral("approved")).toBool() || result.isEmpty()
+            || isWholeTake(result)) // whole-take edits are takes of their own
+            continue;
+        const auto [in, out] = sectionRange(result, baseLen);
+        QString instruction = e.value(QStringLiteral("instruction")).toString().simplified();
+        if (instruction.size() > 32)
+            instruction = instruction.left(31) + QChar(0x2026);
+        // A longer result is trimmed to its section when stitched (see stitchSections).
+        opts << Option{e.value(QStringLiteral("id")).toString(), in, out, std::min(result.value(QStringLiteral("length")).toDouble(out - in), out - in),
+                       instruction.isEmpty() ? e.value(QStringLiteral("id")).toString() : QStringLiteral("%1 · %2").arg(e.value(QStringLiteral("id")).toString(), instruction)};
+    }
+    std::sort(opts.begin(), opts.end(), [](const Option &x, const Option &y) { return x.in < y.in; });
+    QList<QList<Option>> groups;
+    double groupEnd = -1;
+    for (const auto &o : opts) {
+        if (groups.isEmpty() || o.in >= groupEnd - 0.01) {
+            groups.append({o});
+            groupEnd = o.out;
+        } else {
+            groups.last().append(o);
+            groupEnd = std::max(groupEnd, o.out);
+        }
+    }
+
+    // Positions in this take's own time: chosen replacements may be longer or shorter than
+    // what they replace, which shifts everything after them.
+    QVariantList out;
+    double shift = 0;
+    for (const auto &g : groups) {
+        double in = g.first().in, end = g.first().out;
+        for (const auto &o : g) {
+            in = std::min(in, o.in);
+            end = std::max(end, o.out);
+        }
+        QString pick;
+        double grow = 0;
+        QVariantList options{QVariantMap{{QStringLiteral("edit"), QString()}, {QStringLiteral("label"), tr("Original (%1)").arg(base)}}};
+        for (const auto &o : g) {
+            options << QVariantMap{{QStringLiteral("edit"), o.edit}, {QStringLiteral("label"), o.label}};
+            if (chosen.contains(o.edit)) {
+                pick = o.edit;
+                grow = o.length - (o.out - o.in);
+            }
+        }
+        out << QVariantMap{{QStringLiteral("in"), in},
+                           {QStringLiteral("out"), end},
+                           {QStringLiteral("start"), in + shift},
+                           {QStringLiteral("end"), end + shift + grow},
+                           {QStringLiteral("options"), options},
+                           {QStringLiteral("chosen"), pick}};
+        shift += grow;
+    }
+    return out;
+}
+
+void Director::chooseSection(const QString &scene, const QString &take, double sectionIn, const QString &edit)
+{
+    const QString base = baseTake(scene, take);
+    // The group at sectionIn (in base time) loses its current pick; `edit` (if any) takes over.
+    QVariantMap group;
+    for (const auto &g : takeSections(scene, take))
+        if (std::abs(g.toMap().value(QStringLiteral("in")).toDouble() - sectionIn) < 0.01)
+            group = g.toMap();
+    if (group.isEmpty())
         return;
-    const QString parent = e.value(QStringLiteral("take")).toString();
-    const auto take = m_project->take(scene, parent);
-    const QString original = m_project->abs(take.value(QStringLiteral("video")).toString());
-    const QString segment = m_project->abs(result.value(QStringLiteral("video")).toString());
-    if (!QFileInfo::exists(original) || !QFileInfo::exists(segment)) {
-        setError(tr("The take or the edited section is missing."));
+    QStringList inGroup;
+    for (const auto &o : group.value(QStringLiteral("options")).toList())
+        inGroup << o.toMap().value(QStringLiteral("edit")).toString();
+    QStringList picks;
+    for (const auto &v : m_project->take(scene, take).value(QStringLiteral("sections")).toArray())
+        if (!inGroup.contains(v.toObject().value(QStringLiteral("edit")).toString()))
+            picks << v.toObject().value(QStringLiteral("edit")).toString();
+    if (!edit.isEmpty())
+        picks << edit;
+    showCombination(scene, base, picks);
+}
+
+void Director::showCombination(const QString &scene, const QString &base, QStringList picks)
+{
+    picks.removeAll(QString());
+    picks.sort();
+    const auto select = [this, scene](const QString &id) {
+        if (m_project->scene(scene).value(QStringLiteral("selectedTake")).toString() != id)
+            chooseTake(scene, id);
+    };
+    if (picks.isEmpty()) {
+        select(base);
         return;
     }
-    const double in = result.value(QStringLiteral("in")).toDouble();
-    const double out = result.value(QStringLiteral("out")).toDouble(-1);
-    const QString dst = m_project->abs(QStringLiteral("scenes/%1/edits/%2.stitched.mp4").arg(scene, edit));
+    // Reuse a take already stitched from the same choices.
+    for (const auto &tv : m_project->scene(scene).value(QStringLiteral("takes")).toArray()) {
+        const auto t = tv.toObject();
+        if (t.value(QStringLiteral("base")).toString() != base)
+            continue;
+        QStringList have;
+        for (const auto &v : t.value(QStringLiteral("sections")).toArray())
+            have << v.toObject().value(QStringLiteral("edit")).toString();
+        have.sort();
+        if (have == picks) {
+            select(t.value(QStringLiteral("id")).toString());
+            return;
+        }
+    }
+
+    const QString busyKey = scene + QLatin1Char('/') + base;
+    if (m_busyEdits.contains(busyKey))
+        return;
+    const QString original = m_project->abs(m_project->take(scene, base).value(QStringLiteral("video")).toString());
+    const double baseLen = takeDuration(scene, base);
+    QList<MediaService::Replacement> parts;
+    QJsonArray sections;
+    QJsonObject sidecar;
+    for (const QString &id : picks) {
+        const auto e = m_project->edit(scene, id);
+        const auto result = e.value(QStringLiteral("result")).toObject();
+        const QString seg = m_project->abs(result.value(QStringLiteral("video")).toString());
+        if (result.isEmpty() || !QFileInfo::exists(seg)) {
+            setError(tr("The edited section of %1 is missing.").arg(id));
+            return;
+        }
+        const auto [in, out] = sectionRange(result, baseLen);
+        parts << MediaService::Replacement{in, out, seg};
+        sections.append(QJsonObject{{QStringLiteral("edit"), id}, {QStringLiteral("in"), in}, {QStringLiteral("out"), out}});
+        sidecar = result.value(QStringLiteral("sidecar")).toObject(); // provenance of the latest edit
+    }
+    if (!QFileInfo::exists(original)) {
+        setError(tr("The take's video file is missing."));
+        return;
+    }
+    const QString dst = m_project->abs(QStringLiteral("scenes/%1/edits/%2-%3.stitched.mp4").arg(scene, base, picks.join(QLatin1Char('+'))));
     m_busyEdits.insert(busyKey, 0.0);
     emit busyEditsChanged();
-    MediaTask *t = m_media->stitchSection(original, in, out, segment, dst);
+    MediaTask *t = m_media->stitchSections(original, parts, dst);
     connect(t, &MediaTask::progressChanged, this, [this, busyKey](double p) {
         m_busyEdits.insert(busyKey, p);
         emit busyEditsChanged();
     });
     const QString root = m_project->root();
-    connect(t, &MediaTask::finished, this, [this, t, scene, edit, parent, result, dst, busyKey, root](bool ok, const QString &err) {
+    connect(t, &MediaTask::finished, this, [this, t, scene, base, picks, sections, sidecar, dst, busyKey, root](bool ok, const QString &err) mutable {
         t->deleteLater();
         m_busyEdits.remove(busyKey);
         emit busyEditsChanged();
@@ -1749,28 +2135,72 @@ void Director::approveEdit(const QString &scene, const QString &edit)
             return;
         }
         const ProbeInfo info = m_media->probe(dst);
-        QJsonObject sidecar = result.value(QStringLiteral("sidecar")).toObject();
-        sidecar.insert(QStringLiteral("parentTake"), parent);
-        sidecar.insert(QStringLiteral("edit"), edit);
-        sidecar.insert(QStringLiteral("section"), QJsonObject{{QStringLiteral("in"), result.value(QStringLiteral("in"))},
-                                                              {QStringLiteral("out"), result.value(QStringLiteral("out"))}});
+        sidecar.insert(QStringLiteral("base"), base);
+        sidecar.insert(QStringLiteral("parentTake"), base);
+        sidecar.insert(QStringLiteral("edit"), picks.last());
+        sidecar.insert(QStringLiteral("sections"), sections);
+        sidecar.insert(QStringLiteral("cut"), SceneCuts::of(m_project->scene(scene), m_project->take(scene, base)));
         sidecar.insert(QStringLiteral("duration"), info.duration);
         sidecar.insert(QStringLiteral("width"), info.width);
         sidecar.insert(QStringLiteral("height"), info.height);
         sidecar.insert(QStringLiteral("in"), 0.0);
         sidecar.insert(QStringLiteral("out"), -1.0);
-        m_project->setStepLabel(tr("Approve edit"));
+        m_project->setStepLabel(tr("Choose edited sections"));
         const QString id = m_project->addTake(scene, dst, sidecar);
+        if (!id.isEmpty())
+            chooseTake(scene, id);
+    });
+}
+
+void Director::approveEdit(const QString &scene, const QString &edit)
+{
+    auto e = m_project->edit(scene, edit);
+    if (e.isEmpty() || e.value(QStringLiteral("result")).toObject().isEmpty())
+        return;
+    const QString base = e.value(QStringLiteral("take")).toString();
+    e.insert(QStringLiteral("approved"), true);
+    m_project->setStepLabel(tr("Approve edit"));
+    m_project->saveEdit(scene, e);
+    const auto result = e.value(QStringLiteral("result")).toObject();
+    if (isWholeTake(result)) {
+        // A whole-take edit is a new take of its own, linked to the take it edits.
+        const QString src = m_project->abs(result.value(QStringLiteral("video")).toString());
+        const QString copy = src + QStringLiteral(".approved.mp4"); // addTake moves its input; the result stays for review
+        QFile::remove(copy);
+        if (!QFile::copy(src, copy)) {
+            setError(tr("Could not copy the edited take."));
+            return;
+        }
+        const ProbeInfo info = m_media->probe(copy);
+        QJsonObject sidecar = result.value(QStringLiteral("sidecar")).toObject();
+        sidecar.insert(QStringLiteral("parentTake"), base);
+        sidecar.insert(QStringLiteral("edit"), edit);
+        sidecar.insert(QStringLiteral("cut"), SceneCuts::of(m_project->scene(scene), m_project->take(scene, base)));
+        sidecar.insert(QStringLiteral("duration"), info.duration);
+        sidecar.insert(QStringLiteral("width"), info.width);
+        sidecar.insert(QStringLiteral("height"), info.height);
+        sidecar.insert(QStringLiteral("in"), 0.0);
+        sidecar.insert(QStringLiteral("out"), -1.0);
+        const QString id = m_project->addTake(scene, copy, sidecar);
+        QFile::remove(copy);
         if (id.isEmpty())
             return;
-        auto s = m_project->scene(scene);
-        s.insert(QStringLiteral("selectedTake"), id);
-        m_project->saveScene(s);
-        auto e = m_project->edit(scene, edit);
-        e.insert(QStringLiteral("approvedTake"), id);
-        m_project->saveEdit(scene, e);
-        emit toast(tr("Edit approved: %1 is the take with the section replaced.").arg(id), QStringLiteral("success"));
-    });
+        chooseTake(scene, id);
+        emit toast(tr("Edit approved as %1.").arg(id), QStringLiteral("success"));
+        return;
+    }
+    // Show it in place of its section, keeping the choices already made for other sections.
+    const QString current = m_project->scene(scene).value(QStringLiteral("selectedTake")).toString();
+    const QString from = baseTake(scene, current) == base ? current : base;
+    const double sectionIn = e.value(QStringLiteral("result")).toObject().value(QStringLiteral("in")).toDouble();
+    for (const auto &g : takeSections(scene, from)) {
+        const auto m = g.toMap();
+        if (sectionIn >= m.value(QStringLiteral("in")).toDouble() - 0.01 && sectionIn < m.value(QStringLiteral("out")).toDouble()) {
+            chooseSection(scene, from, m.value(QStringLiteral("in")).toDouble(), edit);
+            break;
+        }
+    }
+    emit toast(tr("Edit approved. Pick between it and the original from the dropdown under the scrubber."), QStringLiteral("success"));
 }
 
 void Director::discardEditResult(const QString &scene, const QString &edit)
@@ -1780,6 +2210,7 @@ void Director::discardEditResult(const QString &scene, const QString &edit)
     if (video.isEmpty())
         return;
     e.remove(QStringLiteral("result"));
+    e.remove(QStringLiteral("approved"));
     m_project->setStepLabel(tr("Discard edit result"));
     m_project->saveEdit(scene, e);
 }
@@ -1840,10 +2271,13 @@ void Director::exportTimeline(const QString &fileUrl)
     if (QFileInfo(dst).suffix().isEmpty())
         dst += QStringLiteral(".mp4");
     QJsonArray clips, voice;
+    int tallest = 0; // export at the takes' resolution: 1080p if any take is
     for (const auto &v : timeline()) {
         const auto m = v.toMap();
         for (const auto &cv : m.value(QStringLiteral("clips")).toList()) {
             const auto c = cv.toMap();
+            const auto t = m_project->take(m.value(QStringLiteral("scene")).toString(), c.value(QStringLiteral("take")).toString());
+            tallest = std::max(tallest, std::min(t.value(QStringLiteral("width")).toInt(), t.value(QStringLiteral("height")).toInt()));
             clips.append(QJsonObject{{QStringLiteral("path"), m_project->abs(c.value(QStringLiteral("video")).toString())},
                                      {QStringLiteral("in"), c.value(QStringLiteral("in")).toDouble()},
                                      {QStringLiteral("out"), c.value(QStringLiteral("out")).toDouble()}});
@@ -1855,7 +2289,10 @@ void Director::exportTimeline(const QString &fileUrl)
         }
     }
     const QString ar = m_project->meta().value(QStringLiteral("aspectRatio")).toString(QStringLiteral("16:9"));
-    const QSize size = ar == QLatin1String("9:16") ? QSize(720, 1280) : ar == QLatin1String("1:1") ? QSize(1080, 1080) : QSize(1280, 720);
+    const bool hd = tallest >= 1000;
+    const QSize size = ar == QLatin1String("9:16") ? (hd ? QSize(1080, 1920) : QSize(720, 1280))
+                     : ar == QLatin1String("1:1")  ? QSize(1080, 1080)
+                                                   : (hd ? QSize(1920, 1080) : QSize(1280, 720));
     m_exportProgress = 0;
     m_exportTask = m_media->exportTimeline(clips, voice, dst, size.width(), size.height(), 24);
     emit exportChanged();
@@ -2041,7 +2478,10 @@ void Director::removeClip(const QString &scene, const QString &clipId)
     // An explicitly empty cut must stay explicit, or the selected take would come back.
     saveClips(scene, result, tr("Remove clip"));
     if (result.isEmpty()) {
-        auto s = m_project->scene(scene);
+        // Nothing left in the sequence: no cut has a chosen take any more.
+        auto s = SceneCuts::materialize(m_project->scene(scene));
+        for (const auto &cv : SceneCuts::list(s))
+            s = SceneCuts::choose(s, cv.toObject().value(QStringLiteral("id")).toString(), QString());
         s.insert(QStringLiteral("clips"), QJsonArray());
         s.insert(QStringLiteral("selectedTake"), QString());
         m_project->saveScene(s);
@@ -2054,11 +2494,19 @@ void Director::resetCut(const QString &scene)
     if (s.isEmpty())
         return;
     m_project->setStepLabel(tr("Reset cut"));
+    s = SceneCuts::materialize(s);
     s.insert(QStringLiteral("clips"), QJsonArray());
-    if (s.value(QStringLiteral("selectedTake")).toString().isEmpty()) {
-        const auto takes = s.value(QStringLiteral("takes")).toArray();
-        if (!takes.isEmpty())
-            s.insert(QStringLiteral("selectedTake"), takes.last().toObject().value(QStringLiteral("id")));
+    // Back to the chosen take of each cut; a cut without one gets its latest take.
+    for (const auto &cv : SceneCuts::list(s)) {
+        const auto c = cv.toObject();
+        if (!c.value(QStringLiteral("selectedTake")).toString().isEmpty())
+            continue;
+        QString last;
+        for (const auto &tv : s.value(QStringLiteral("takes")).toArray())
+            if (SceneCuts::of(s, tv.toObject()) == c.value(QStringLiteral("id")).toString())
+                last = tv.toObject().value(QStringLiteral("id")).toString();
+        if (!last.isEmpty())
+            s = SceneCuts::choose(s, c.value(QStringLiteral("id")).toString(), last);
     }
     m_project->saveScene(s);
 }
@@ -2096,23 +2544,43 @@ QString Director::extendTake(const QString &scene, const QString &take, const QS
                        {QStringLiteral("previousProvider"), t.value(QStringLiteral("provider")).toString()}};
     return submit(key, Cap::VideoExtend, tr("Extend: %1 %2").arg(m_project->scene(scene).value(QStringLiteral("title")).toString(), take), b, params,
                   {{QStringLiteral("type"), QStringLiteral("take")}, {QStringLiteral("scene"), scene},
-                   {QStringLiteral("parentTake"), take}, {QStringLiteral("extends"), take}});
+                   {QStringLiteral("parentTake"), take}, {QStringLiteral("extends"), take}, {QStringLiteral("instruction"), instruction}});
 }
 
-void Director::setSceneFrame(const QString &scene, const QString &which, const QString &rel)
+void Director::setSceneFrame(const QString &scene, const QString &which, const QString &rel, const QString &cutId)
 {
-    auto s = m_project->scene(scene);
+    const auto s = SceneCuts::materialize(m_project->scene(scene));
     if (s.isEmpty() || (which != QLatin1String("first") && which != QLatin1String("last")))
         return;
-    auto params = s.value(QStringLiteral("params")).toObject();
+    const QString cut = cutId.isEmpty() ? SceneCuts::current(s) : cutId;
+    QJsonObject c = SceneCuts::find(s, cut);
+    if (c.isEmpty())
+        return;
+    auto params = c.value(QStringLiteral("params")).toObject();
     const QString key = which + QStringLiteral("Frame");
     if (rel.isEmpty())
         params.remove(key);
     else
         params.insert(key, rel);
+    c.insert(QStringLiteral("params"), params);
     m_project->setStepLabel(which == QLatin1String("first") ? tr("Set first frame") : tr("Set last frame"));
-    s.insert(QStringLiteral("params"), params);
-    m_project->saveScene(s);
+    m_project->saveScene(SceneCuts::replace(s, cut, c));
+}
+
+bool Director::frameToNextCut(const QString &scene, const QString &take, double time)
+{
+    const auto s = m_project->scene(scene);
+    const QJsonArray cuts = SceneCuts::list(s);
+    const int i = SceneCuts::indexOf(cuts, SceneCuts::of(s, m_project->take(scene, take)));
+    if (i < 0 || i + 1 >= cuts.size()) {
+        setError(tr("This is the scene's last cut."));
+        return false;
+    }
+    const QString f = grabFrame(scene, take, time);
+    if (f.isEmpty())
+        return false;
+    setSceneFrame(scene, QStringLiteral("first"), f, cuts[i + 1].toObject().value(QStringLiteral("id")).toString());
+    return true;
 }
 
 QString Director::grabFrame(const QString &scene, const QString &take, double time)
@@ -2147,13 +2615,33 @@ bool Director::useLastFrameOfPreviousScene(const QString &scene)
                 return false;
             // The frame file lives with the previous scene; copy it next to this one.
             const QString mine = m_project->importFile(m_project->abs(frame), QStringLiteral("scenes/%1/frames").arg(scene), true);
-            setSceneFrame(scene, QStringLiteral("first"), mine);
+            setSceneFrame(scene, QStringLiteral("first"), mine,
+                          SceneCuts::list(m_project->scene(scene)).first().toObject().value(QStringLiteral("id")).toString());
             return !mine.isEmpty();
         }
         break;
     }
     setError(tr("There is no earlier scene with a clip to continue from."));
     return false;
+}
+
+bool Director::useLastFrameOfPreviousCut(const QString &scene, const QString &cutId)
+{
+    const auto s = m_project->scene(scene);
+    const QJsonArray cuts = SceneCuts::list(s);
+    const int i = SceneCuts::indexOf(cuts, cutId.isEmpty() ? SceneCuts::current(s) : cutId);
+    if (i <= 0)
+        return useLastFrameOfPreviousScene(scene);
+    const QString take = cuts[i - 1].toObject().value(QStringLiteral("selectedTake")).toString();
+    if (take.isEmpty()) {
+        setError(tr("The previous cut has no chosen take yet."));
+        return false;
+    }
+    const QString frame = grabFrame(scene, take, std::max(0.0, takeDuration(scene, take) - 0.05));
+    if (frame.isEmpty())
+        return false;
+    setSceneFrame(scene, QStringLiteral("first"), frame, cuts[i].toObject().value(QStringLiteral("id")).toString());
+    return true;
 }
 
 void Director::importSceneFrame(const QString &scene, const QString &which, const QString &fileUrl)
@@ -2300,6 +2788,13 @@ QJsonArray Director::chatTools()
     const QJsonObject aliases{{QStringLiteral("type"), QStringLiteral("array")}, {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}};
     const QJsonObject cast{{QStringLiteral("type"), QStringLiteral("array")}, {QStringLiteral("items"), castItem}};
     const QJsonObject dialogue{{QStringLiteral("type"), QStringLiteral("array")}, {QStringLiteral("items"), dialogueItem}};
+    const QJsonObject cutItem{{QStringLiteral("type"), QStringLiteral("object")},
+                              {QStringLiteral("properties"), QJsonObject{{QStringLiteral("title"), str(QStringLiteral("Short name, e.g. Badge close-up"))},
+                                                                         {QStringLiteral("description"), str(QStringLiteral("This shot only, present tense"))},
+                                                                         {QStringLiteral("duration"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+                                                                                                                  {QStringLiteral("description"), QStringLiteral("Seconds")}}}}}};
+    const QJsonObject cutsArg{{QStringLiteral("type"), QStringLiteral("array")}, {QStringLiteral("items"), cutItem},
+                              {QStringLiteral("description"), QStringLiteral("The scene's shots in order. Fills existing cuts in order (keeping their takes) and adds the rest.")}};
     return {
         fn(QStringLiteral("get_project"), QStringLiteral("Returns the full project: vibe, characters, outfits, locations, scenes."), {}),
         fn(QStringLiteral("set_vibe"), QStringLiteral("Replaces the project's vibe (visual style description injected into every prompt)."),
@@ -2317,13 +2812,15 @@ QJsonArray Director::chatTools()
            {{kName, str(QString())}, {QStringLiteral("description"), str(QStringLiteral("What the place looks like"))}}, {kName, QStringLiteral("description")}),
         fn(QStringLiteral("update_location"), QStringLiteral("Updates a location."),
            {{QStringLiteral("location"), str(QStringLiteral("Location id"))}, {kName, str(QString())}, {QStringLiteral("description"), str(QString())}}, {QStringLiteral("location")}),
-        fn(QStringLiteral("create_scene"), QStringLiteral("Creates a scene (one video clip)."),
-           {{QStringLiteral("title"), str(QString())}, {QStringLiteral("description"), str(QStringLiteral("What the camera sees, present tense"))},
-            {QStringLiteral("location"), str(QStringLiteral("Location id"))}, {QStringLiteral("cast"), cast}, {QStringLiteral("dialogue"), dialogue}},
+        fn(QStringLiteral("create_scene"), QStringLiteral("Creates a scene: a run of cuts (shots). Each cut gets its own takes."),
+           {{QStringLiteral("title"), str(QString())}, {QStringLiteral("description"), str(QStringLiteral("What happens in the scene, present tense"))},
+            {QStringLiteral("location"), str(QStringLiteral("Location id"))}, {QStringLiteral("cast"), cast}, {QStringLiteral("dialogue"), dialogue},
+            {QStringLiteral("cuts"), cutsArg}},
            {QStringLiteral("title"), QStringLiteral("description")}),
         fn(QStringLiteral("update_scene"), QStringLiteral("Updates fields of a scene. Omitted fields are unchanged."),
            {{QStringLiteral("scene"), str(QStringLiteral("Scene id"))}, {QStringLiteral("title"), str(QString())}, {QStringLiteral("description"), str(QString())},
-            {QStringLiteral("location"), str(QString())}, {QStringLiteral("cast"), cast}, {QStringLiteral("dialogue"), dialogue}},
+            {QStringLiteral("location"), str(QString())}, {QStringLiteral("cast"), cast}, {QStringLiteral("dialogue"), dialogue},
+            {QStringLiteral("cuts"), cutsArg}},
            {QStringLiteral("scene")}),
         fn(QStringLiteral("preview_scene_prompt"), QStringLiteral("Returns the exact prompt and reference images that would be sent for a scene."),
            {{QStringLiteral("scene"), str(QStringLiteral("Scene id"))}}, {QStringLiteral("scene")}),
@@ -2334,8 +2831,10 @@ QJsonArray Director::chatTools()
            {QStringLiteral("character"), QStringLiteral("outfit")}),
         fn(QStringLiteral("generate_location_image"), QStringLiteral("Generates a reference image for a location (costs money; the user confirms)."),
            {{QStringLiteral("location"), str(QStringLiteral("Location id"))}}, {QStringLiteral("location")}),
-        fn(QStringLiteral("generate_take"), QStringLiteral("Generates a video take for a scene (costs money; the user confirms)."),
-           {{QStringLiteral("scene"), str(QStringLiteral("Scene id"))}}, {QStringLiteral("scene")}),
+        fn(QStringLiteral("generate_take"), QStringLiteral("Generates a video take for one cut of a scene (costs money; the user confirms)."),
+           {{QStringLiteral("scene"), str(QStringLiteral("Scene id"))},
+            {QStringLiteral("cut"), str(QStringLiteral("Cut id (e.g. cut-2) or number (1 = first); default: the cut the user is on"))}},
+           {QStringLiteral("scene")}),
     };
 }
 
@@ -2475,9 +2974,30 @@ QJsonObject Director::runTool(const QString &name, const QJsonObject &args)
             s.insert(QStringLiteral("cast"), normCast(args.value(QStringLiteral("cast")).toArray()));
         if (args.contains(QStringLiteral("dialogue")))
             s.insert(QStringLiteral("dialogue"), normDialogue(args.value(QStringLiteral("dialogue")).toArray()));
+        if (args.contains(QStringLiteral("cuts"))) {
+            // Given cuts fill the scene's cuts in order (keeping their takes); extra ones are added.
+            s = SceneCuts::materialize(s);
+            QJsonArray cuts = s.value(QStringLiteral("cuts")).toArray();
+            const QJsonArray given = args.value(QStringLiteral("cuts")).toArray();
+            for (int i = 0; i < given.size(); ++i) {
+                const auto g = given[i].toObject();
+                QJsonObject c = i < cuts.size() ? cuts[i].toObject()
+                                                : QJsonObject{{QStringLiteral("id"), SceneCuts::newId(cuts)}, {QStringLiteral("params"), QJsonObject()},
+                                                              {QStringLiteral("selectedTake"), QString()}};
+                c.insert(QStringLiteral("title"), g.value(QStringLiteral("title")).toString());
+                c.insert(QStringLiteral("description"), g.value(QStringLiteral("description")).toString());
+                if (g.value(QStringLiteral("duration")).toInt() > 0)
+                    c.insert(QStringLiteral("params"), QJsonObject{{QStringLiteral("duration"), g.value(QStringLiteral("duration")).toInt()}});
+                if (i < cuts.size())
+                    cuts[i] = c;
+                else
+                    cuts.append(c);
+            }
+            s.insert(QStringLiteral("cuts"), cuts);
+        }
         m_project->saveScene(s);
         setCurrentScene(slug);
-        return ok({{QStringLiteral("id"), slug}});
+        return ok({{QStringLiteral("id"), slug}, {QStringLiteral("cuts"), SceneCuts::list(m_project->scene(slug))}});
     }
     if (name == QLatin1String("preview_scene_prompt")) {
         const QString id = sceneId(args.value(QStringLiteral("scene")).toString());
@@ -2509,7 +3029,17 @@ QJsonObject Director::runTool(const QString &name, const QJsonObject &args)
     }
     if (name == QLatin1String("generate_take")) {
         const QString id = sceneId(args.value(QStringLiteral("scene")).toString());
-        return id.isEmpty() ? err(QStringLiteral("Unknown scene.")) : jobResult(generateTake(id));
+        if (id.isEmpty())
+            return err(QStringLiteral("Unknown scene."));
+        const QJsonArray cuts = SceneCuts::list(m_project->scene(id));
+        QString cut = args.value(QStringLiteral("cut")).toVariant().toString();
+        bool isNumber = false;
+        const int n = cut.toInt(&isNumber);
+        if (isNumber)
+            cut = n >= 1 && n <= cuts.size() ? cuts[n - 1].toObject().value(QStringLiteral("id")).toString() : QString(QStringLiteral("?"));
+        if (!cut.isEmpty() && SceneCuts::indexOf(cuts, cut) < 0)
+            return err(QStringLiteral("Unknown cut."));
+        return jobResult(generateTake(id, {}, {}, cut));
     }
     return err(QStringLiteral("Unknown tool %1").arg(name));
 }

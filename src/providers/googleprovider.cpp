@@ -119,7 +119,7 @@ void GoogleProvider::start(Job *job)
     else if (cap == Cap::Video || cap == Cap::VideoEdit || cap == Cap::VideoExtend || cap == Cap::MotionRef)
         startVideo(job);
     else
-        job->fail(tr("Google cannot do \"%1\" in Genesis Video yet.").arg(cap));
+        job->fail(tr("Google cannot do \"%1\" in Genesis Studio yet.").arg(cap));
 }
 
 void GoogleProvider::startImage(Job *job)

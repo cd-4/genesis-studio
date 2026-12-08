@@ -168,7 +168,7 @@ void McpClient::ensureInitialized(std::function<void(const Reply &)> then)
                            {QStringLiteral("method"), QStringLiteral("initialize")},
                            {QStringLiteral("params"), QJsonObject{{QStringLiteral("protocolVersion"), kProtocolVersion},
                                                                   {QStringLiteral("capabilities"), QJsonObject{}},
-                                                                  {QStringLiteral("clientInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Genesis Video")},
+                                                                  {QStringLiteral("clientInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Genesis Studio")},
                                                                                                              {QStringLiteral("version"), QStringLiteral(DIRECTOR_VERSION)}}}}}};
     post(init, 60000, this, [this](const Reply &r, const QJsonObject &) {
         m_initializing = false;

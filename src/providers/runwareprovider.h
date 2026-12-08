@@ -38,6 +38,7 @@ public:
 private:
     net::Headers headers() const;
     void send(Job *job, const QJsonObject &task);
+    void uploadVideos(Job *job, QJsonObject task);
     void poll(Job *job);
     // Handles one data/errors response for the job's task; returns true when finished.
     bool handle(Job *job, const QJsonObject &response);

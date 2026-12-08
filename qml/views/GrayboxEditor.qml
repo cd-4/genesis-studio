@@ -64,6 +64,12 @@ Item {
         setTracks(tracks.map(tr => tr.id === id ? Object.assign({}, tr, fields) : tr))
     }
 
+    // Arrow keys step frame by frame (Shift: one second). Text fields keep their arrows.
+    Shortcut { sequence: "Left"; enabled: root.visible; onActivated: player.step(-1) }
+    Shortcut { sequence: "Right"; enabled: root.visible; onActivated: player.step(1) }
+    Shortcut { sequence: "Shift+Left"; enabled: root.visible; onActivated: player.step(-Math.round(player.fps)) }
+    Shortcut { sequence: "Shift+Right"; enabled: root.visible; onActivated: player.step(Math.round(player.fps)) }
+
     PromptPreview {
         id: preview
         onGenerate: (key, text) => App.renderEdit(root.scene, root.editId, true, key, text)
@@ -360,19 +366,25 @@ Item {
                     Card {
                         visible: root.result !== null
                         Layout.fillWidth: true
-                        title: qsTr("Edited section ready")
+                        title: root.result && (root.result["in"] > 0 || root.result.out > 0) ? qsTr("Edited section ready") : qsTr("Edited take ready")
                         subtitle: root.result ? qsTr("Replaces %1 → %2 of %3.").arg(Theme.formatTime(root.result.in))
                                                     .arg(root.result.out < 0 ? qsTr("the end") : Theme.formatTime(root.result.out))
                                                     .arg(root.take ? root.take.id : "") : ""
                         Text {
-                            visible: !!(root.edit && root.edit.approvedTake)
-                            text: root.edit && root.edit.approvedTake ? qsTr("Approved as %1.").arg(root.edit.approvedTake) : ""
+                            visible: !!(root.edit && root.edit.approved)
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: root.result && (root.result["in"] > 0 || root.result.out > 0)
+                                  ? qsTr("Approved. In the scene, the dropdown under the scrubber switches this section between the original and its edits.")
+                                  : qsTr("Approved: it is a new take of this scene.")
                             color: Theme.textDim; font.pixelSize: Theme.fontSmall
                         }
                         RowLayout {
                             AppButton { compact: true; glyph: "▶"; text: qsTr("Preview"); onClicked: { root.view = "result"; player.seek(0); player.player.play() } }
                             AppButton {
-                                compact: true; kind: "primary"; text: qsTr("Approve & stitch")
+                                compact: true; kind: "primary"
+                                text: root.result && (root.result["in"] > 0 || root.result.out > 0) ? qsTr("Approve & stitch") : qsTr("Approve")
+                                visible: !(root.edit && root.edit.approved)
                                 enabled: root.busy === undefined
                                 onClicked: { App.approveEdit(root.scene, root.editId); root.view = "take" }
                             }
@@ -514,7 +526,7 @@ Item {
                         }
                         Text {
                             text: root.hasSection ? qsTr("The edited section comes back here for review. Approving it stitches it into a new take; the original stays as it is.")
-                                                  : qsTr("The result becomes a new take of this scene, linked to the original.")
+                                                  : qsTr("The edited take comes back here for review. Approving it makes it a new take; the original stays as it is.")
                             color: Theme.textFaint; font.pixelSize: Theme.fontSmall; wrapMode: Text.WordWrap; Layout.fillWidth: true
                         }
                     }

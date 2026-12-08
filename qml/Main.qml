@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import Director
 import Director.Core
@@ -11,7 +12,7 @@ ApplicationWindow {
     minimumWidth: 1000
     minimumHeight: 640
     visible: true
-    title: App.projectOpen ? App.projectName + " — Genesis Video" : "Genesis Video"
+    title: App.projectOpen ? App.projectName + " — Genesis Studio" : "Genesis Studio"
     color: Theme.bg
 
     palette {
@@ -59,7 +60,7 @@ ApplicationWindow {
 
     function openPreferences() { prefs.open() }
 
-    // Used by `GenesisVideo --smoke-test` to exercise views that only load on demand.
+    // Used by `GenesisStudio --smoke-test` to exercise views that only load on demand.
     function smokeStep(name) {
         if (name === "preview") { section = "scenes"; scenesView.previewPrompt() }
         else if (name === "graybox") {
@@ -94,6 +95,25 @@ ApplicationWindow {
         }
     }
     Shortcut { sequence: "Ctrl+J"; onActivated: window.jobsOpen = !window.jobsOpen }
+    Shortcut { sequence: "Ctrl+E"; enabled: App.projectOpen; onActivated: window.exportFilm() }
+
+    // The whole film: every scene's chosen cuts, trimmed, in order, as one video.
+    function exportFilm() {
+        if (!App.ffmpegAvailable) { App.toast(qsTr("Export needs ffmpeg."), "warning"); return }
+        if (App.exporting) return
+        if (!App.timeline().some(s => (s.clips || []).length > 0)) { App.toast(qsTr("Nothing to export yet: no scene has a chosen take."), "warning"); return }
+        filmDialog.selectedFile = App.url(App.projectPath + "/" + (App.projectName || "film") + ".mp4")
+        filmDialog.open()
+    }
+    FileDialog {
+        id: filmDialog
+        title: qsTr("Export film")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "mp4"
+        nameFilters: [qsTr("MP4 video (*.mp4)")]
+        currentFolder: App.url(App.projectPath)
+        onAccepted: App.exportTimeline(selectedFile)
+    }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: window.chatOpen = !window.chatOpen }
 
     Loader {
@@ -151,7 +171,7 @@ ApplicationWindow {
                             onAccepted: window.contentItem.forceActiveFocus()
                             Binding on text { value: App.projectName; when: !projectNameField.activeFocus; restoreMode: Binding.RestoreNone }
                         }
-                        Text { text: "Genesis Video " + App.version; color: Theme.textFaint; font.pixelSize: Theme.fontSmall }
+                        Text { text: "Genesis Studio " + App.version; color: Theme.textFaint; font.pixelSize: Theme.fontSmall }
                     }
                 }
 
@@ -184,6 +204,25 @@ ApplicationWindow {
 
                 Item { Layout.fillHeight: true }
 
+                ItemDelegate {
+                    Layout.fillWidth: true
+                    height: 36
+                    onClicked: App.exporting ? App.cancelExport() : window.exportFilm()
+                    background: Rectangle { radius: Theme.radius; color: parent.hovered ? Theme.hover : "transparent" }
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: App.exporting ? qsTr("Click to cancel the export")
+                                                : qsTr("One video of every scene's chosen cuts, trimmed, in order (arrange it on the Timeline)")
+                    contentItem: RowLayout {
+                        spacing: 10
+                        Text { text: "⇪"; color: App.exporting ? Theme.accent : Theme.textDim; font.pixelSize: 16; Layout.preferredWidth: 18 }
+                        Text {
+                            text: App.exporting ? qsTr("Exporting %1%").arg(Math.round(App.exportProgress * 100)) : qsTr("Export film")
+                            color: Theme.text; font.pixelSize: Theme.fontBody; Layout.fillWidth: true
+                        }
+                        Text { text: App.exporting ? qsTr("Cancel") : "Ctrl+E"; color: Theme.textFaint; font.pixelSize: Theme.fontSmall }
+                    }
+                }
                 ItemDelegate {
                     Layout.fillWidth: true
                     height: 36

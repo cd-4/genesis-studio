@@ -10,6 +10,7 @@
 #include <QStandardPaths>
 #include <QThread>
 
+#include <algorithm>
 #include <cmath>
 
 namespace director {
@@ -436,43 +437,56 @@ MediaTask *MediaService::exportTimeline(const QJsonArray &clips, const QJsonArra
     return run(args, dst, total);
 }
 
-MediaTask *MediaService::stitchSection(const QString &original, double in, double out, const QString &segment,
-                                       const QString &dst)
+MediaTask *MediaService::stitchSections(const QString &original, QList<Replacement> parts, const QString &dst)
 {
     const ProbeInfo o = probe(original);
-    const ProbeInfo seg = probe(segment);
-    if (!o.ok || !o.hasVideo || !seg.ok || !seg.hasVideo) {
+    QList<ProbeInfo> segs;
+    QString err = !o.ok || !o.hasVideo ? (o.error.isEmpty() ? tr("Unreadable video: %1").arg(original) : o.error) : QString();
+    for (const auto &r : parts) {
+        segs << probe(r.segment);
+        if (err.isEmpty() && (!segs.last().ok || !segs.last().hasVideo))
+            err = segs.last().error.isEmpty() ? tr("Unreadable video: %1").arg(r.segment) : segs.last().error;
+    }
+    if (!err.isEmpty() || parts.isEmpty()) {
         auto *task = new MediaTask(dst, this);
-        const QString err = !o.ok || !o.hasVideo ? o.error : seg.error;
-        QMetaObject::invokeMethod(task, [task, err] { task->complete(false, err.isEmpty() ? tr("Unreadable video.") : err); }, Qt::QueuedConnection);
+        if (err.isEmpty())
+            err = tr("Nothing to stitch.");
+        QMetaObject::invokeMethod(task, [task, err] { task->complete(false, err); }, Qt::QueuedConnection);
         return task;
     }
     const int w = o.width / 2 * 2, h = o.height / 2 * 2;
     const double fps = o.fps > 0 ? o.fps : 24;
-    in = std::clamp(in, 0.0, o.duration);
-    if (out <= in || out > o.duration)
-        out = o.duration;
+    for (auto &r : parts) {
+        r.in = std::clamp(r.in, 0.0, o.duration);
+        if (r.out <= r.in || r.out > o.duration)
+            r.out = o.duration;
+    }
+    // Sort the replacements (keeping each with its probe) by start time.
+    QList<int> order;
+    for (int i = 0; i < parts.size(); ++i)
+        order << i;
+    std::sort(order.begin(), order.end(), [&](int x, int y) { return parts[x].in < parts[y].in; });
 
     QStringList args;
     QString graph, concat;
-    int inputs = 0, parts = 0;
+    int inputs = 0, n = 0;
     double total = 0;
     const auto video = [&](int input) {
         return QStringLiteral("[%1:v]scale=%2:%3:force_original_aspect_ratio=decrease,pad=%2:%3:(ow-iw)/2:(oh-ih)/2,"
                               "setsar=1,fps=%4,format=yuv420p,setpts=PTS-STARTPTS[v%5];")
-            .arg(input).arg(w).arg(h).arg(num(fps)).arg(parts);
+            .arg(input).arg(w).arg(h).arg(num(fps)).arg(n);
     };
     const auto audio = [&](int input, double dur) {
         if (input < 0)
-            return QStringLiteral("anullsrc=r=48000:cl=stereo,atrim=duration=%1[a%2];").arg(num(dur)).arg(parts);
+            return QStringLiteral("anullsrc=r=48000:cl=stereo,atrim=duration=%1[a%2];").arg(num(dur)).arg(n);
         return QStringLiteral("[%1:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration=%2,asetpts=PTS-STARTPTS[a%3];")
-            .arg(input).arg(num(dur)).arg(parts);
+            .arg(input).arg(num(dur)).arg(n);
     };
     const auto addPart = [&](const QString &v, const QString &a, double dur) {
         graph += v + a;
-        concat += QStringLiteral("[v%1][a%1]").arg(parts);
+        concat += QStringLiteral("[v%1][a%1]").arg(n);
         total += dur;
-        ++parts;
+        ++n;
     };
     const auto addOriginal = [&](double from, double to) {
         if (to - from < 0.02)
@@ -482,20 +496,32 @@ MediaTask *MediaService::stitchSection(const QString &original, double in, doubl
         addPart(video(i), audio(o.hasAudio ? i : -1, to - from), to - from);
     };
 
-    addOriginal(0, in);
-    args << QStringLiteral("-i") << segment;
-    const int si = inputs++;
-    int audioInput = -1;
-    if (seg.hasAudio) {
-        audioInput = si;
-    } else if (o.hasAudio) {
-        args << QStringLiteral("-ss") << num(in) << QStringLiteral("-t") << num(seg.duration) << QStringLiteral("-i") << original;
-        audioInput = inputs++;
+    double at = 0;
+    for (int idx : order) {
+        const auto &r = parts[idx];
+        const ProbeInfo &seg = segs[idx];
+        if (r.in < at - 0.02)
+            continue; // overlaps the previous replacement
+        addOriginal(at, r.in);
+        // A replacement longer than its section (e.g. a model's minimum length) is cut to fit.
+        const double length = std::min(seg.duration, r.out - r.in > 0.05 ? r.out - r.in : seg.duration);
+        if (length < seg.duration - 0.05)
+            args << QStringLiteral("-t") << num(length);
+        args << QStringLiteral("-i") << r.segment;
+        const int si = inputs++;
+        int audioInput = -1;
+        if (seg.hasAudio) {
+            audioInput = si;
+        } else if (o.hasAudio) {
+            args << QStringLiteral("-ss") << num(r.in) << QStringLiteral("-t") << num(length) << QStringLiteral("-i") << original;
+            audioInput = inputs++;
+        }
+        addPart(video(si), audio(audioInput, length), length);
+        at = r.out;
     }
-    addPart(video(si), audio(audioInput, seg.duration), seg.duration);
-    addOriginal(out, o.duration);
+    addOriginal(at, o.duration);
 
-    graph += concat + QStringLiteral("concat=n=%1:v=1:a=1[v][a]").arg(parts);
+    graph += concat + QStringLiteral("concat=n=%1:v=1:a=1[v][a]").arg(n);
     args << QStringLiteral("-filter_complex") << graph << QStringLiteral("-map") << QStringLiteral("[v]")
          << QStringLiteral("-map") << QStringLiteral("[a]");
     args << videoEncoderArgs() << QStringLiteral("-c:a") << QStringLiteral("aac") << QStringLiteral("-b:a") << QStringLiteral("192k") << dst;

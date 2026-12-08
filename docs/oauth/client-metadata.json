@@ -1,8 +1,8 @@
 {
-  "client_id": "https://cd-4.github.io/director/oauth/client-metadata.json",
-  "client_name": "Genesis Video",
-  "client_uri": "https://github.com/cd-4/director",
-  "logo_uri": "https://raw.githubusercontent.com/cd-4/director/main/resources/icons/director.svg",
+  "client_id": "https://cd-4.github.io/genesis-studio/oauth/client-metadata.json",
+  "client_name": "Genesis Studio",
+  "client_uri": "https://github.com/cd-4/genesis-studio",
+  "logo_uri": "https://raw.githubusercontent.com/cd-4/genesis-studio/main/resources/icons/director.svg",
   "redirect_uris": ["http://127.0.0.1:47863/callback"],
   "grant_types": ["authorization_code", "refresh_token"],
   "response_types": ["code"],

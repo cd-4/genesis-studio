@@ -93,9 +93,15 @@ public:
     // `src` is rendered; track times stay in `src`'s time.
     MediaTask *renderGraybox(const QString &src, const QList<GrayTrack> &tracks, const QString &dst,
                              double in = 0, double out = -1);
-    // `original` with its [in, out] section replaced by `segment` (scaled to fit). The segment
-    // keeps its own audio, or the original's audio for that stretch if it has none.
-    MediaTask *stitchSection(const QString &original, double in, double out, const QString &segment, const QString &dst);
+    // `original` with sections replaced by other clips (scaled to fit). Each replacement keeps its
+    // own audio, or the original's audio for that stretch if it has none. Sections must not overlap.
+    struct Replacement
+    {
+        double in = 0;
+        double out = -1; // < 0: the end
+        QString segment;
+    };
+    MediaTask *stitchSections(const QString &original, QList<Replacement> parts, const QString &dst);
     // Clips: [{path, in, out}], voice: [{path, start}] seconds. Normalizes size/fps and mixes audio.
     MediaTask *exportTimeline(const QJsonArray &clips, const QJsonArray &voice, const QString &dst,
                               int width = 1280, int height = 720, int fps = 24);

@@ -1,6 +1,6 @@
 # Project format
 
-A Genesis Video project is a plain folder. Metadata is pretty-printed JSON with a `schemaVersion`, and
+A Genesis Studio project is a plain folder. Metadata is pretty-printed JSON with a `schemaVersion`, and
 media are ordinary files. Paths inside JSON are **relative to the project root**. Folder names are
 the ids ("slugs") of characters, outfits, locations and scenes.
 
@@ -30,15 +30,20 @@ My Film/
   scenes/
     opening/
       scene.json                  title, description, cast, location, performances,
-                                  dialogue, model, params (duration, firstFrame, lastFrame…),
-                                  clips (the cut), selectedTake, order
+                                  dialogue, model, params (duration, resolution…), cuts,
+                                  currentCut, clips (hand-edited sequence), selectedTake, order
       frames/*.png                first/last frame images
       takes/
         take-001.mp4
-        take-001.json             prompt bundle, provider, model, params, duration, in/out
+        take-001.json             cut, prompt bundle, provider, model, params, duration, in/out;
+                                  a stitched take also has base (the original take) and
+                                  sections [{edit, in, out}]: which edits replace which parts
       edits/
-        edit-001.json             take, instruction, tracks (graybox keyframes), rendered
+        edit-001.json             take, instruction, tracks (graybox keyframes), rendered,
+                                  sectionIn/sectionOut (optional part of the take), result
+                                  {video, in, out, length} and approved for section edits
         edit-001.masked.mp4
+        edit-001-result.mp4       an edited section, waiting for review or approved
   audio/voice/                    generated dialogue
   chat/history.jsonl              assistant conversation, one message per line
   templates/                      optional per-project prompt template overrides
@@ -52,14 +57,41 @@ Every take's sidecar (`take-NNN.json`) stores the full **prompt bundle** that wa
 text, the ordered reference images with their roles, the reference video, and any warnings. It also
 records the provider, model and parameters, so you can always see exactly how a clip was made.
 
-## The cut
+## Cuts
+
+```json
+"cuts": [
+  { "id": "cut-1", "title": "Woods ride", "description": "", "params": {}, "selectedTake": "take-004" },
+  { "id": "cut-2", "title": "Badge", "description": "Close on the sheriff badge bouncing at dusk.",
+    "params": { "duration": 4, "firstFrame": "scenes/riding/frames/take-004-9800.png" }, "selectedTake": "take-007" }
+],
+"currentCut": "cut-2"
+```
+
+A scene is a run of **cuts** (shots). Each cut has its own takes (a take's sidecar names its
+`cut`), its own description, length and first/last frames, and the take chosen for it
+(`selectedTake`). A take is generated from the scene's description as context plus the cut's
+description as the shot to make. Cut `params` override the scene's.
+
+`currentCut` is the cut being worked on, and the scene's `selectedTake` is the take shown in the
+editor (the chosen take of that cut).
+
+A scene saved before cuts existed reads as one cut, `cut-1`, holding all its takes, its selected
+take and its first/last frames. It is written out the first time the scene's cuts change. A take
+without a `cut` belongs to the first cut.
+
+Extending a take makes the continuation a new cut right after the take's cut.
+
+## The sequence
 
 ```json
 "clips": [ { "id": "c1a2b3c4", "take": "take-002", "in": 0.5, "out": 3.2 } ]
 ```
 
-A scene's cut is its `clips`, in order. `out < 0` means the end of the take. With no clips, the
-scene uses its selected take, trimmed to that take's own in/out points.
+What a scene plays is, by default, the chosen take of each cut in order, each trimmed to that
+take's own in/out points. Editing it on the Timeline (split, trim, reorder, add) writes explicit
+`clips`. `out < 0` means the end of the take. Choosing another take for a cut then replaces that
+cut's clips with the new take.
 
 ## Undo
 

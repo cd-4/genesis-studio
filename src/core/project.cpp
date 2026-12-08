@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "project.h"
 
+#include "cutlist.h"
+
 #include "jsonio.h"
 #include "slug.h"
 
@@ -92,12 +94,12 @@ bool Project::open(const QString &dir, QString *error)
     const auto meta = readJsonObject(metaPath, &err);
     if (meta.isEmpty()) {
         if (error)
-            *error = err.isEmpty() ? tr("%1 is not a Genesis Video project").arg(dir) : err;
+            *error = err.isEmpty() ? tr("%1 is not a Genesis Studio project").arg(dir) : err;
         return false;
     }
     if (meta.value(kSchema).toInt(1) > SchemaVersion) {
         if (error)
-            *error = tr("This project was made with a newer version of Genesis Video.");
+            *error = tr("This project was made with a newer version of Genesis Studio.");
         return false;
     }
     if (isOpen())
@@ -886,12 +888,15 @@ QString Project::addTake(const QString &scene, const QString &videoAbs, QJsonObj
     sidecar.insert(QStringLiteral("video"), video);
     if (!sidecar.contains(QStringLiteral("createdAt")))
         sidecar.insert(QStringLiteral("createdAt"), nowIso());
+    // A take belongs to a cut: the one asked for, else the cut being worked on.
+    const auto s = m_scenes.value(scene);
+    const QString cut = SceneCuts::indexOf(SceneCuts::list(s), sidecar.value(QStringLiteral("cut")).toString()) >= 0
+        ? sidecar.value(QStringLiteral("cut")).toString()
+        : SceneCuts::current(s);
+    sidecar.insert(QStringLiteral("cut"), cut);
     saveTake(scene, sidecar);
-    auto s = m_scenes.value(scene);
-    if (s.value(QStringLiteral("selectedTake")).toString().isEmpty()) {
-        s.insert(QStringLiteral("selectedTake"), id);
-        saveScene(s);
-    }
+    if (SceneCuts::find(s, cut).value(QStringLiteral("selectedTake")).toString().isEmpty())
+        saveScene(SceneCuts::choose(s, cut, id));
     return id;
 }
 
@@ -916,12 +921,19 @@ bool Project::removeTake(const QString &scene, const QString &id)
     const QString video = t.value(QStringLiteral("video")).toString();
     if (!video.isEmpty())
         removeContained(video);
-    auto s = m_scenes.value(scene);
-    if (s.value(QStringLiteral("selectedTake")).toString() == id) {
-        const auto rest = takes(scene);
-        s.insert(QStringLiteral("selectedTake"),
-                 rest.isEmpty() ? QString() : rest.last().value(kId).toString());
-        saveScene(s);
+    // If it was its cut's chosen take, the cut's latest remaining take takes its place.
+    const auto s = m_scenes.value(scene);
+    const QString cut = SceneCuts::of(s, t);
+    if (SceneCuts::find(s, cut).value(QStringLiteral("selectedTake")).toString() == id
+        || s.value(QStringLiteral("selectedTake")).toString() == id) {
+        QString next;
+        for (const auto &r : takes(scene))
+            if (SceneCuts::of(s, r) == cut)
+                next = r.value(kId).toString();
+        auto updated = SceneCuts::choose(s, cut, next);
+        if (updated.value(QStringLiteral("selectedTake")).toString() == id)
+            updated.insert(QStringLiteral("selectedTake"), next);
+        saveScene(updated);
     }
     emit changed();
     return true;

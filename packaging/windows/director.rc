@@ -9,12 +9,12 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "CompanyName", "cd-4\0"
-      VALUE "FileDescription", "Genesis Video - AI-forward video editor\0"
+      VALUE "FileDescription", "Genesis Studio - AI-forward video editor\0"
       VALUE "FileVersion", "0.1.0\0"
-      VALUE "ProductName", "Genesis Video\0"
+      VALUE "ProductName", "Genesis Studio\0"
       VALUE "ProductVersion", "0.1.0\0"
       VALUE "LegalCopyright", "MIT License\0"
-      VALUE "OriginalFilename", "GenesisVideo.exe\0"
+      VALUE "OriginalFilename", "GenesisStudio.exe\0"
     END
   END
   BLOCK "VarFileInfo"

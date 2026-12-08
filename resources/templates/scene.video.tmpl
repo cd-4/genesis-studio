@@ -1,4 +1,4 @@
-{{! Main video prompt. Variables: vibe, cast[], location, scene, dialogue[], performances[] }}
+{{! Main video prompt. Variables: vibe, cast[], location, scene, shot, dialogue[], performances[] }}
 VIBE:
 {{vibe}}
 
@@ -20,6 +20,11 @@ SETTING:
 
 SCENE:
 {{scene}}
+{{#shot}}
+
+THIS SHOT (generate only this part of the scene):
+{{shot}}
+{{/shot}}
 {{#hasDialogue}}
 
 DIALOGUE:

@@ -1,10 +1,10 @@
-# Genesis Video
+# Genesis Studio
 
 **An open-source, AI-forward video editor for macOS, Windows and Linux.**
 
-Genesis Video is built around the way generative video actually gets made. You define a film's **vibe**
+Genesis Studio is built around the way generative video actually gets made. You define a film's **vibe**
 once, design **characters** as style sheets with **outfit** variants, describe **locations**, record
-yourself acting out **performances**, and write **scenes**. Genesis Video assembles each prompt with the
+yourself acting out **performances**, and write **scenes**. Genesis Studio assembles each prompt with the
 right reference images and sends it to the models you choose: OpenRouter, Google Gemini, xAI Grok,
 Runware, Runway, ElevenLabs, Artlist (through its MCP server), any other MCP server, or any
 OpenAI-compatible server. When a take is almost right, **graybox** the parts
@@ -22,7 +22,7 @@ you want changed and send it back for an edit.
   consistent. Every generation is kept in a history you can switch between.
 - **Locations:** the "setting" section, with reference images attached to every scene set there.
 - **Scenes:** describe what happens and mention characters with `@Bill` or `@Bill:courtroom`, or just
-  use their names. Genesis Video resolves the cast, picks the right outfit sheets and builds the prompt:
+  use their names. Genesis Studio resolves the cast, picks the right outfit sheets and builds the prompt:
 
   ```
   VIBE:        …the project's vibe…
@@ -34,10 +34,10 @@ you want changed and send it back for an edit.
   You can review and edit the exact prompt and numbered references before anything is sent.
 - **Face and body mapping:** record a performance with your webcam (or import one) and attach it
   to a scene. Models that accept a driving video (Gemini Omni, Runway Act-Two) receive it directly.
-  For other models, Genesis Video extracts pose frames and sends them as references.
+  For other models, Genesis Studio extracts pose frames and sends them as references.
 - **Grayboxing:** draw boxes over a take, animate them with keyframes, and choose **cover** (gray out
   the region) or **reveal** (gray out everything else). **Brush** shapes let you paint the exact
-  region; the painted shape follows the box's keyframes. Genesis Video renders the masked video and sends it
+  region; the painted shape follows the box's keyframes. Genesis Studio renders the masked video and sends it
   to a video-edit model with your instruction. The result comes back as a new take linked to the
   original.
 - **Voice:** give characters a voice and generate dialogue lines (ElevenLabs or OpenAI-compatible
@@ -64,14 +64,14 @@ you want changed and send it back for an edit.
 
 ## Install
 
-Download a build from [Releases](https://github.com/cd-4/director/releases):
+Download a build from [Releases](https://github.com/cd-4/genesis-studio/releases):
 
-- **Linux:** `GenesisVideo-*-linux-x86_64.AppImage` (ffmpeg included). Run `chmod +x` on it, then start it.
-- **Windows:** `GenesisVideo-*-windows-x64.zip` (ffmpeg included). Unzip it and run `GenesisVideo.exe`.
-- **macOS:** `GenesisVideo-*-macos.dmg`. Genesis Video also needs ffmpeg: `brew install ffmpeg`.
+- **Linux:** `GenesisStudio-*-linux-x86_64.AppImage` (ffmpeg included). Run `chmod +x` on it, then start it.
+- **Windows:** `GenesisStudio-*-windows-x64.zip` (ffmpeg included). Unzip it and run `GenesisStudio.exe`.
+- **macOS:** `GenesisStudio-*-macos.dmg`. Genesis Studio also needs ffmpeg: `brew install ffmpeg`.
 
 Then open **Preferences → Providers & keys** and add a key for at least one provider. Keys go to the
-system keychain and are never stored in project folders. Genesis Video also reads the usual environment
+system keychain and are never stored in project folders. Genesis Studio also reads the usual environment
 variables (`OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `RUNWARE_API_KEY`,
 `RUNWAYML_API_SECRET`, `ELEVENLABS_API_KEY`); `DIRECTOR_KEY_<PROVIDER>` overrides everything.
 
@@ -89,7 +89,7 @@ Requirements:
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure   # unit, integration and UI smoke tests
-./build/GenesisVideo                         # GenesisVideo.app on macOS, GenesisVideo.exe on Windows
+./build/GenesisStudio                         # GenesisStudio.app on macOS, GenesisStudio.exe on Windows
 ```
 
 Platform notes:
@@ -148,6 +148,6 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Genesis Video is released under the [MIT License](LICENSE). Release builds bundle unmodified LGPL builds of
+Genesis Studio is released under the [MIT License](LICENSE). Release builds bundle unmodified LGPL builds of
 [FFmpeg](https://ffmpeg.org) (Linux and Windows) as separate executables, and use
 [Qt](https://www.qt.io) under the LGPLv3.

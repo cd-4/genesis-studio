@@ -52,11 +52,11 @@ jobs:
           ./linuxdeploy --appdir AppDir --plugin qt --output appimage \
             --desktop-file AppDir/usr/share/applications/io.github.cd_4.Director.desktop \
             --icon-file packaging/linux/io.github.cd_4.Director.png
-          mv Genesis*.AppImage GenesisVideo-${{ github.ref_name }}-linux-x86_64.AppImage
+          mv Genesis*.AppImage GenesisStudio-${{ github.ref_name }}-linux-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: GenesisVideo-*.AppImage
+          path: GenesisStudio-*.AppImage
 
   macos:
     runs-on: macos-14
@@ -75,14 +75,14 @@ jobs:
           cmake --build build --parallel
       - name: Deploy and package
         run: |
-          macdeployqt build/GenesisVideo.app -qmldir=qml -always-overwrite
+          macdeployqt build/GenesisStudio.app -qmldir=qml -always-overwrite
           # Ad-hoc signature so the bundle runs; set up a Developer ID + notarization for public releases.
-          codesign --force --deep --sign - build/GenesisVideo.app
-          hdiutil create -volname "Genesis Video" -srcfolder build/GenesisVideo.app -ov -format UDZO GenesisVideo-${{ github.ref_name }}-macos.dmg
+          codesign --force --deep --sign - build/GenesisStudio.app
+          hdiutil create -volname "Genesis Studio" -srcfolder build/GenesisStudio.app -ov -format UDZO GenesisStudio-${{ github.ref_name }}-macos.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: GenesisVideo-*.dmg
+          path: GenesisStudio-*.dmg
 
   windows:
     runs-on: windows-2022
@@ -103,20 +103,20 @@ jobs:
       - name: Deploy
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist/GenesisVideo | Out-Null
-          Copy-Item build/GenesisVideo.exe dist/GenesisVideo/
-          windeployqt --release --qmldir qml dist/GenesisVideo/GenesisVideo.exe
+          New-Item -ItemType Directory -Force dist/GenesisStudio | Out-Null
+          Copy-Item build/GenesisStudio.exe dist/GenesisStudio/
+          windeployqt --release --qmldir qml dist/GenesisStudio/GenesisStudio.exe
           Invoke-WebRequest $env:FFMPEG_WINDOWS -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg
           $bin = Get-ChildItem -Recurse ffmpeg -Filter ffmpeg.exe | Select-Object -First 1
-          Copy-Item (Join-Path $bin.DirectoryName "ffmpeg.exe") dist/GenesisVideo/
-          Copy-Item (Join-Path $bin.DirectoryName "ffprobe.exe") dist/GenesisVideo/
-          Copy-Item LICENSE dist/GenesisVideo/LICENSE.txt
-          Compress-Archive dist/GenesisVideo "GenesisVideo-${{ github.ref_name }}-windows-x64.zip"
+          Copy-Item (Join-Path $bin.DirectoryName "ffmpeg.exe") dist/GenesisStudio/
+          Copy-Item (Join-Path $bin.DirectoryName "ffprobe.exe") dist/GenesisStudio/
+          Copy-Item LICENSE dist/GenesisStudio/LICENSE.txt
+          Compress-Archive dist/GenesisStudio "GenesisStudio-${{ github.ref_name }}-windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: GenesisVideo-*.zip
+          path: GenesisStudio-*.zip
 
   publish:
     needs: [linux, macos, windows]

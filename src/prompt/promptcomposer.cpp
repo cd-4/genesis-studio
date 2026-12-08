@@ -150,7 +150,9 @@ QJsonArray PromptComposer::resolveCast(const QJsonObject &scene) const
                                {QStringLiteral("source"), QStringLiteral("cast")}});
     }
     const MentionResolver resolver(m_project.characters());
-    for (const Mention &m : resolver.cast(scene.value(QStringLiteral("description")).toString())) {
+    // Mentions in the scene description and in the shot (a cut's description) both count.
+    const QString text = scene.value(QStringLiteral("description")).toString() + QLatin1Char('\n') + scene.value(QStringLiteral("shot")).toString();
+    for (const Mention &m : resolver.cast(text)) {
         const int idx = int(seen.indexOf(m.character));
         if (idx >= 0) {
             auto row = out[idx].toObject();
@@ -298,12 +300,14 @@ PromptBundle PromptComposer::composeScene(const QJsonObject &scene, const ModelL
     ctx.insert(QStringLiteral("vibe"), vibeText(scene));
     ctx.insert(QStringLiteral("cast"), cast);
     ctx.insert(QStringLiteral("scene"), resolver.clean(scene.value(QStringLiteral("description")).toString().trimmed()));
+    ctx.insert(QStringLiteral("shot"), resolver.clean(scene.value(QStringLiteral("shot")).toString().trimmed()));
     ctx.insert(QStringLiteral("dialogue"), dialogue);
     ctx.insert(QStringLiteral("hasDialogue"), !dialogue.isEmpty());
     ctx.insert(QStringLiteral("performances"), performances);
     ctx.insert(QStringLiteral("hasPerformances"), !performances.isEmpty());
 
-    if (scene.value(QStringLiteral("description")).toString().trimmed().isEmpty())
+    if (scene.value(QStringLiteral("description")).toString().trimmed().isEmpty()
+        && scene.value(QStringLiteral("shot")).toString().trimmed().isEmpty())
         b.warnings << QObject::tr("The scene has no description.");
     if (vibeText(scene).isEmpty())
         b.warnings << QObject::tr("No vibe is set for this project.");

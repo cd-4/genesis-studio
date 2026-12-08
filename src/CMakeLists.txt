@@ -33,7 +33,7 @@ add_library(directorcore STATIC
     app/scrollspeed.cpp app/scrollspeed.h
 )
 target_include_directories(directorcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(directorcore PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Multimedia)
+target_link_libraries(directorcore PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::Multimedia)
 target_compile_definitions(directorcore PUBLIC
     DIRECTOR_VERSION="${PROJECT_VERSION}")
 if(DIRECTOR_KEYCHAIN_TARGET)

@@ -53,7 +53,7 @@ int main(int argc, char *argv[])
     QGuiApplication::setOrganizationDomain(QStringLiteral("cd-4.github.io"));
     // "Director" is the internal name: settings and keychain entries are stored under it.
     QGuiApplication::setApplicationName(QStringLiteral("Director"));
-    QGuiApplication::setApplicationDisplayName(QStringLiteral("Genesis Video"));
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("Genesis Studio"));
     QGuiApplication::setApplicationVersion(QStringLiteral(DIRECTOR_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("io.github.cd_4.Director"));
 
@@ -61,7 +61,7 @@ int main(int argc, char *argv[])
     app.setWindowIcon(QIcon(QStringLiteral(":/qt/qml/Director/resources/icons/director.svg")));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Genesis Video: an AI-forward video editor"));
+    parser.setApplicationDescription(QStringLiteral("Genesis Studio: an AI-forward video editor"));
     parser.addHelpOption();
     parser.addVersionOption();
     QCommandLineOption screenshot(QStringLiteral("screenshot"),

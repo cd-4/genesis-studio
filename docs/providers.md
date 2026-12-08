@@ -53,7 +53,7 @@ Providers change their APIs often. If something breaks, check the official docs 
   - Chat: the OpenAI-compatible endpoint `/v1beta/openai/chat/completions`.
   - Images: Nano Banana models via `generateContent` with inline reference images (up to 14).
   - Video: Gemini Omni via `POST /v1beta/interactions` with text, image and video inputs. It can edit
-    an input video of up to 15 s, which Genesis Video uses for graybox edits and performances.
+    an input video of up to 15 s, which Genesis Studio uses for graybox edits and performances.
   - The Veo preview models were shut down in the Gemini API in October 2026; Veo remains available
     through OpenRouter.
 - **xAI** (`api.x.ai/v1`)
@@ -85,15 +85,15 @@ Providers change their APIs often. If something breaks, check the official docs 
 ## MCP servers (Artlist and others)
 
 Artlist offers generation through its hosted MCP server (`https://mcp.artlist.io/mcp`) instead of a
-REST API. Genesis Video has a general MCP client (`src/mcp/`), so it works with any remote MCP server:
+REST API. Genesis Studio has a general MCP client (`src/mcp/`), so it works with any remote MCP server:
 
 - **Transport:** Streamable HTTP. JSON-RPC is POSTed to the endpoint and answered with JSON or SSE,
-  and Genesis Video follows the `Mcp-Session-Id` header.
+  and Genesis Studio follows the `Mcp-Session-Id` header.
 - **Sign-in:** OAuth following the MCP authorization spec:
   1. Read the protected-resource metadata, then the authorization-server metadata.
-  2. Get a client id. Genesis Video uses dynamic client registration when the server offers it.
+  2. Get a client id. Genesis Studio uses dynamic client registration when the server offers it.
      Otherwise it uses a client-ID metadata document, `docs/oauth/client-metadata.json`, which must
-     be served at `https://cd-4.github.io/director/oauth/client-metadata.json` (GitHub Pages from
+     be served at `https://cd-4.github.io/genesis-studio/oauth/client-metadata.json` (GitHub Pages from
      `docs/`).
   3. Authorization code with PKCE in the browser, redirected to `http://127.0.0.1:47863/callback`.
   4. Refresh tokens keep you signed in.
@@ -102,9 +102,9 @@ REST API. Genesis Video has a general MCP client (`src/mcp/`), so it works with 
   token instead.
 - **Tools become models:** generator tools (image, video, voice, extend) appear as models, with
   capabilities inferred from names and schemas. You can adjust them by adding a custom model.
-  Genesis Video's requests are mapped onto each tool's input schema (prompt, aspect ratio, duration,
+  Genesis Studio's requests are mapped onto each tool's input schema (prompt, aspect ratio, duration,
   reference images and video as data URIs). Media in results (inline data, resource links, URLs)
-  are downloaded. If a tool returns a job id and the server has a status tool, Genesis Video polls it.
+  are downloaded. If a tool returns a job id and the server has a status tool, Genesis Studio polls it.
 - **Assistant:** the assistant can call every tool, but each call needs your confirmation.
 
 Artlist's tool list is only visible after signing in, so the mapping is heuristic. Artlist may also

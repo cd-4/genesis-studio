@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build Genesis Video in Release mode.
+# Build Genesis Studio in Release mode.
 #
 #   ./build.sh            build into build-release/
-#   ./build.sh --install  build, then install for the current user (~/.local), so Genesis Video
+#   ./build.sh --install  build, then install for the current user (~/.local), so Genesis Studio
 #                         shows up in the app launcher
 #   ./build.sh --test     build with tests and run them
 #
@@ -45,7 +45,7 @@ if [ "$INSTALL" = 1 ]; then
         # Launchers may not have $PREFIX/bin on PATH, so point the menu entry at the binary itself.
         desktop="$PREFIX/share/applications/io.github.cd_4.Director.desktop"
         if [ -f "$desktop" ]; then
-            sed -i "s|^Exec=GenesisVideo|Exec=$PREFIX/bin/GenesisVideo|" "$desktop"
+            sed -i "s|^Exec=GenesisStudio|Exec=$PREFIX/bin/GenesisStudio|" "$desktop"
         fi
         command -v update-desktop-database >/dev/null &&
             update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
@@ -54,9 +54,9 @@ if [ "$INSTALL" = 1 ]; then
     fi
     echo "Installed to $PREFIX"
 else
-    echo "Built $BUILD_DIR/GenesisVideo. Run ./build.sh --install to add it to your app launcher."
+    echo "Built $BUILD_DIR/GenesisStudio. Run ./build.sh --install to add it to your app launcher."
 fi
 
 if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-    echo "Note: Genesis Video needs ffmpeg and ffprobe at runtime. They were not found on PATH." >&2
+    echo "Note: Genesis Studio needs ffmpeg and ffprobe at runtime. They were not found on PATH." >&2
 fi

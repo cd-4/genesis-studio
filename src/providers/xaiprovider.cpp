@@ -55,7 +55,7 @@ void XaiProvider::start(Job *job)
     else if (cap == Cap::Video || cap == Cap::VideoEdit || cap == Cap::VideoExtend)
         startVideo(job);
     else
-        job->fail(tr("xAI cannot do \"%1\" in Genesis Video yet.").arg(cap));
+        job->fail(tr("xAI cannot do \"%1\" in Genesis Studio yet.").arg(cap));
 }
 
 void XaiProvider::startImage(Job *job)

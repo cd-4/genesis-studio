@@ -40,8 +40,8 @@ QString OpenRouterProvider::description() const
 net::Headers OpenRouterProvider::headers() const
 {
     return {{"Authorization", "Bearer " + apiKey().toUtf8()},
-            {"HTTP-Referer", "https://github.com/cd-4/director"},
-            {"X-Title", "Genesis Video"}};
+            {"HTTP-Referer", "https://github.com/cd-4/genesis-studio"},
+            {"X-Title", "Genesis Studio"}};
 }
 
 QList<ModelInfo> OpenRouterProvider::builtInModels() const
@@ -133,7 +133,7 @@ void OpenRouterProvider::start(Job *job)
     else if (cap == Cap::Video || cap == Cap::VideoExtend)
         startVideo(job);
     else
-        job->fail(tr("OpenRouter cannot do \"%1\" in Genesis Video yet.").arg(cap));
+        job->fail(tr("OpenRouter cannot do \"%1\" in Genesis Studio yet.").arg(cap));
 }
 
 void OpenRouterProvider::startImage(Job *job)

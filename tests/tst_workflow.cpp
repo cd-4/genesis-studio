@@ -158,7 +158,13 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(m_app->busyEdits().isEmpty(), 60000);
         const QString rendered = m_app->project()->edit(scene, edit).value(QStringLiteral("rendered")).toString();
         QVERIFY(QFileInfo::exists(m_app->project()->abs(rendered)));
-        QTRY_VERIFY_WITH_TIMEOUT(m_app->project()->takes(scene).size() == 2, 60000);
+        // The edited take waits on the edit for review; approving makes it a take of its own.
+        QTRY_VERIFY_WITH_TIMEOUT(m_app->project()->edit(scene, edit).contains(QStringLiteral("result")), 60000);
+        QCOMPARE(m_app->project()->takes(scene).size(), 1);
+        m_app->approveEdit(scene, edit);
+        QCOMPARE(m_app->project()->takes(scene).size(), 2);
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-002"));
+        QVERIFY(m_app->takeSections(scene, QStringLiteral("take-001")).isEmpty()); // not a section choice
         const auto edited = m_app->project()->take(scene, QStringLiteral("take-002"));
         QCOMPARE(edited.value(QStringLiteral("edit")).toString(), edit);
         QCOMPARE(edited.value(QStringLiteral("parentTake")).toString(), QStringLiteral("take-001"));
@@ -189,7 +195,36 @@ private slots:
         QVERIFY2(qAbs(stitched.value(QStringLiteral("duration")).toDouble() - fullLength) < 0.2,
                  qPrintable(QStringLiteral("%1 vs %2").arg(stitched.value(QStringLiteral("duration")).toDouble()).arg(fullLength)));
         QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-003"));
-        QCOMPARE(m_app->project()->edit(scene, sectionEdit).value(QStringLiteral("approvedTake")).toString(), QStringLiteral("take-003"));
+        QCOMPARE(stitched.value(QStringLiteral("base")).toString(), QStringLiteral("take-001"));
+
+        // The section's dropdown: original or the edit, from either take.
+        auto sections = m_app->takeSections(scene, QStringLiteral("take-003"));
+        QCOMPARE(sections.size(), 1);
+        QCOMPARE(sections[0].toMap().value(QStringLiteral("chosen")).toString(), sectionEdit);
+        QCOMPARE(sections[0].toMap().value(QStringLiteral("options")).toList().size(), 2);
+        QCOMPARE(m_app->takeSections(scene, QStringLiteral("take-001"))[0].toMap().value(QStringLiteral("chosen")).toString(), QString());
+        m_app->chooseSection(scene, QStringLiteral("take-003"), 0.5, QString());
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-001"));
+        m_app->chooseSection(scene, QStringLiteral("take-001"), 0.5, sectionEdit);
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-003")); // reused
+        QCOMPARE(m_app->project()->takes(scene).size(), 3);
+
+        // A second section, edited from the stitched take: it edits the original, and approving
+        // it combines with the first choice.
+        const QString second = m_app->createEdit(scene, QStringLiteral("take-003"));
+        QCOMPARE(m_app->project()->edit(scene, second).value(QStringLiteral("take")).toString(), QStringLiteral("take-001"));
+        m_app->updateEdit(scene, second, {{QStringLiteral("tracks"), tracks}, {QStringLiteral("instruction"), QStringLiteral("Add a lamp")},
+                                          {QStringLiteral("sectionIn"), 0.0}, {QStringLiteral("sectionOut"), 0.4}});
+        m_app->renderEdit(scene, second, true);
+        QTRY_VERIFY_WITH_TIMEOUT(m_app->project()->edit(scene, second).contains(QStringLiteral("result")), 60000);
+        m_app->approveEdit(scene, second);
+        QTRY_VERIFY_WITH_TIMEOUT(m_app->project()->takes(scene).size() == 4, 60000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_app->busyEdits().isEmpty(), 60000);
+        sections = m_app->takeSections(scene, QStringLiteral("take-004"));
+        QCOMPARE(sections.size(), 2);
+        QCOMPARE(sections[0].toMap().value(QStringLiteral("chosen")).toString(), second);
+        QCOMPARE(sections[1].toMap().value(QStringLiteral("chosen")).toString(), sectionEdit);
+        QVERIFY(qAbs(m_app->project()->take(scene, QStringLiteral("take-004")).value(QStringLiteral("duration")).toDouble() - fullLength) < 0.2);
         m_app->selectTake(scene, QStringLiteral("take-002")); // as the whole-take edit left it, for later tests
     }
 
@@ -282,6 +317,138 @@ private slots:
         m_app->exportClips(dir);
         QTRY_VERIFY_WITH_TIMEOUT(!m_app->exporting(), 60000);
         QCOMPARE(QDir(dir).entryList({QStringLiteral("*.mp4")}).size(), int(m_app->sceneClips(scene).size()));
+    }
+
+    // A scene is a run of cuts; each cut has its own takes, and its chosen take plays in the scene.
+    void cutsHoldTheirOwnTakes()
+    {
+        if (!MediaService::available())
+            QSKIP("ffmpeg not installed");
+        const QString scene = m_app->addScene(QStringLiteral("Ride"));
+        m_app->updateScene(scene, {{QStringLiteral("description"), QStringLiteral("Bill rides through the woods.")},
+                                   {QStringLiteral("params"), QVariantMap{{QStringLiteral("duration"), 2}}}});
+        QCOMPARE(waitJob(m_app->generateTake(scene)), Job::Status::Succeeded);
+        QCOMPARE(m_app->sceneCuts(scene).size(), 1);
+
+        const QString badge = m_app->addCut(scene);
+        QCOMPARE(badge, QStringLiteral("cut-2"));
+        m_app->updateCut(scene, badge, {{QStringLiteral("title"), QStringLiteral("Badge")},
+                                        {QStringLiteral("description"), QStringLiteral("Close on the sheriff badge bouncing.")}});
+        const QString text = m_app->composeScene(scene).value(QStringLiteral("text")).toString();
+        QVERIFY(text.contains(QLatin1String("THIS SHOT")));
+        QVERIFY(text.contains(QLatin1String("sheriff badge")));
+        QVERIFY(text.contains(QLatin1String("rides through the woods"))); // the scene stays as context
+
+        // A new cut starts empty and is the one shown; its take lands in it.
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("selectedTake")).toString(), QString());
+        QCOMPARE(waitJob(m_app->generateTake(scene)), Job::Status::Succeeded);
+        const auto t2 = m_app->project()->take(scene, QStringLiteral("take-002"));
+        QCOMPARE(t2.value(QStringLiteral("cut")).toString(), badge);
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-002"));
+        QCOMPARE(m_app->sceneClips(scene).size(), 2);
+
+        // Iterating: another take of the badge replaces it in the scene; the first cut keeps its take.
+        QCOMPARE(waitJob(m_app->generateTake(scene, {}, {}, badge)), Job::Status::Succeeded);
+        auto clips = m_app->sceneClips(scene);
+        QCOMPARE(clips.size(), 2);
+        QCOMPARE(clips[0].toMap().value(QStringLiteral("take")).toString(), QStringLiteral("take-001"));
+        QCOMPARE(clips[1].toMap().value(QStringLiteral("take")).toString(), QStringLiteral("take-003"));
+        m_app->selectTake(scene, QStringLiteral("take-002")); // back to the earlier take
+        QCOMPARE(m_app->sceneClips(scene)[1].toMap().value(QStringLiteral("take")).toString(), QStringLiteral("take-002"));
+
+        // Selecting a take of the first cut switches to that cut.
+        m_app->selectTake(scene, QStringLiteral("take-001"));
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("currentCut")).toString(), QStringLiteral("cut-1"));
+
+        // Reordering cuts reorders the scene.
+        m_app->moveCut(scene, badge, 0);
+        QCOMPARE(m_app->sceneClips(scene)[0].toMap().value(QStringLiteral("take")).toString(), QStringLiteral("take-002"));
+
+        // Frames belong to cuts: grabbing a frame for the next cut sets that cut's first frame.
+        QVERIFY(m_app->frameToNextCut(scene, QStringLiteral("take-002"), 0.5));
+        QVERIFY(!m_app->sceneCuts(scene)[1].toMap().value(QStringLiteral("params")).toMap().value(QStringLiteral("firstFrame")).toString().isEmpty());
+        // "From previous cut": the end of the previous cut's chosen take.
+        m_app->setSceneFrame(scene, QStringLiteral("first"), {}, m_app->sceneCuts(scene)[1].toMap().value(QStringLiteral("id")).toString());
+        QVERIFY(m_app->useLastFrameOfPreviousCut(scene, m_app->sceneCuts(scene)[1].toMap().value(QStringLiteral("id")).toString()));
+        QVERIFY(!m_app->sceneCuts(scene)[1].toMap().value(QStringLiteral("params")).toMap().value(QStringLiteral("firstFrame")).toString().isEmpty());
+
+        // Extending makes the continuation a new cut right after.
+        QCOMPARE(waitJob(m_app->extendTake(scene, QStringLiteral("take-002"), QStringLiteral("The badge catches the light."), 2)), Job::Status::Succeeded);
+        const auto cuts = m_app->sceneCuts(scene);
+        QCOMPARE(cuts.size(), 3);
+        QCOMPARE(cuts[1].toMap().value(QStringLiteral("description")).toString(), QStringLiteral("The badge catches the light."));
+        QCOMPARE(cuts[1].toMap().value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-004"));
+        QCOMPARE(m_app->sceneClips(scene).size(), 3);
+
+        // Deleting a cut deletes its takes; undo brings them back.
+        m_app->project()->endStep();
+        m_app->removeCut(scene, badge);
+        m_app->project()->endStep();
+        QCOMPARE(m_app->sceneCuts(scene).size(), 2);
+        QVERIFY(m_app->project()->take(scene, QStringLiteral("take-002")).isEmpty());
+        m_app->undo();
+        QCOMPARE(m_app->sceneCuts(scene).size(), 3);
+        QVERIFY(!m_app->project()->take(scene, QStringLiteral("take-002")).isEmpty());
+
+        // The assistant fills cuts in order, keeping their takes, and adds the rest.
+        const auto r = m_app->runTool(QStringLiteral("update_scene"),
+                                      {{QStringLiteral("scene"), scene},
+                                       {QStringLiteral("cuts"), QJsonArray{QJsonObject{{QStringLiteral("title"), QStringLiteral("A")}},
+                                                                           QJsonObject{{QStringLiteral("title"), QStringLiteral("B")}},
+                                                                           QJsonObject{{QStringLiteral("title"), QStringLiteral("C")}},
+                                                                           QJsonObject{{QStringLiteral("title"), QStringLiteral("D")}, {QStringLiteral("duration"), 3}}}}});
+        QVERIFY(!r.contains(QStringLiteral("error")));
+        const auto filled = m_app->sceneCuts(scene);
+        QCOMPARE(filled.size(), 4);
+        QCOMPARE(filled[0].toMap().value(QStringLiteral("title")).toString(), QStringLiteral("A"));
+        QCOMPARE(filled[0].toMap().value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-002"));
+        QCOMPARE(filled[3].toMap().value(QStringLiteral("params")).toMap().value(QStringLiteral("duration")).toInt(), 3);
+        QVERIFY(m_app->runTool(QStringLiteral("generate_take"), {{QStringLiteral("scene"), scene}, {QStringLiteral("cut"), QStringLiteral("9")}})
+                    .contains(QStringLiteral("error")));
+
+        // Trimming a take: the scene plays the trimmed part, and undo / clear bring it back.
+        {
+            const QString tk = m_app->sceneClips(scene)[0].toMap().value(QStringLiteral("take")).toString();
+            m_app->project()->endStep();
+            m_app->trimTake(scene, tk, 0.5, 1.5);
+            auto first = m_app->sceneClips(scene)[0].toMap();
+            QCOMPARE(first.value(QStringLiteral("take")).toString(), tk);
+            QCOMPARE(first.value(QStringLiteral("in")).toDouble(), 0.5);
+            QCOMPARE(first.value(QStringLiteral("out")).toDouble(), 1.5);
+            // Out of range or too short is clamped.
+            m_app->trimTake(scene, tk, 1.5, 1.5);
+            QVERIFY(m_app->project()->take(scene, tk).value(QStringLiteral("out")).toDouble() > 1.5);
+            m_app->undo();
+            QCOMPARE(m_app->project()->take(scene, tk).value(QStringLiteral("in")).toDouble(), 0.5);
+            // A hand-made sequence: its clips on the take's trim follow; a clip trimmed on its own keeps its trim.
+            m_app->addClip(scene, tk);
+            auto clips = m_app->sceneClips(scene);
+            const QString own = clips.last().toMap().value(QStringLiteral("id")).toString();
+            m_app->trimClip(scene, own, 0.2, 0.9);
+            m_app->trimTake(scene, tk, 0.25, 1.25);
+            clips = m_app->sceneClips(scene);
+            QCOMPARE(clips[0].toMap().value(QStringLiteral("in")).toDouble(), 0.25);
+            QCOMPARE(clips[0].toMap().value(QStringLiteral("out")).toDouble(), 1.25);
+            QCOMPARE(clips.last().toMap().value(QStringLiteral("in")).toDouble(), 0.2);
+            m_app->trimTake(scene, tk, 0, -1);
+            QCOMPARE(m_app->project()->take(scene, tk).value(QStringLiteral("in")).toDouble(), 0.0);
+            QCOMPARE(m_app->project()->take(scene, tk).value(QStringLiteral("out")).toDouble(), -1.0);
+            QCOMPARE(m_app->sceneClips(scene)[0].toMap().value(QStringLiteral("in")).toDouble(), 0.0);
+        }
+
+        // Deleting a scene can be undone, and the editor moves to a neighbouring scene.
+        const QString other = m_app->addScene(QStringLiteral("Next one"));
+        m_app->setCurrentScene(scene);
+        m_app->project()->endStep();
+        m_app->removeScene(scene);
+        m_app->project()->endStep();
+        QVERIFY(m_app->project()->scene(scene).isEmpty());
+        QCOMPARE(m_app->currentScene(), other);
+        m_app->undo();
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("title")).toString().isEmpty(), false);
+        QVERIFY(QFileInfo::exists(m_app->project()->abs(m_app->project()->take(scene, QStringLiteral("take-002")).value(QStringLiteral("video")).toString())));
+        m_app->removeScene(scene);
+        m_app->removeScene(other);
     }
 
     void chatTools()

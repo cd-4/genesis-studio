@@ -31,6 +31,40 @@ private slots:
         QVERIFY(Cut::effective(QJsonObject{}, takes()).isEmpty());
     }
 
+    void sceneCuts()
+    {
+        // A scene from before cuts reads as one cut with its selected take and frames.
+        const QJsonObject old{{QStringLiteral("selectedTake"), QStringLiteral("take-001")},
+                              {QStringLiteral("params"), QJsonObject{{QStringLiteral("duration"), 5}, {QStringLiteral("firstFrame"), QStringLiteral("f.png")}}}};
+        const auto cuts = SceneCuts::list(old);
+        QCOMPARE(cuts.size(), 1);
+        QCOMPARE(cuts[0].toObject().value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-001"));
+        QCOMPARE(cuts[0].toObject().value(QStringLiteral("params")).toObject().value(QStringLiteral("firstFrame")).toString(), QStringLiteral("f.png"));
+        QCOMPARE(SceneCuts::of(old, QJsonObject{}), QStringLiteral("cut-1"));
+        const auto m = SceneCuts::materialize(old);
+        QCOMPARE(m.value(QStringLiteral("cuts")).toArray().size(), 1);
+        QVERIFY(!m.value(QStringLiteral("params")).toObject().contains(QStringLiteral("firstFrame"))); // moved to the cut
+        QCOMPARE(m.value(QStringLiteral("params")).toObject().value(QStringLiteral("duration")).toInt(), 5);
+
+        // Two cuts: the sequence is each cut's chosen take, in order; choosing in a cut that is not
+        // the current one leaves the shown take alone.
+        QJsonObject s = m;
+        QJsonArray two = s.value(QStringLiteral("cuts")).toArray();
+        two.append(QJsonObject{{QStringLiteral("id"), SceneCuts::newId(two)}, {QStringLiteral("selectedTake"), QString()}});
+        s.insert(QStringLiteral("cuts"), two);
+        QCOMPARE(two[1].toObject().value(QStringLiteral("id")).toString(), QStringLiteral("cut-2"));
+        s = SceneCuts::choose(s, QStringLiteral("cut-2"), QStringLiteral("take-002"));
+        QCOMPARE(s.value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-001"));
+        const auto seq = Cut::effective(s, takes());
+        QCOMPARE(seq.size(), 2);
+        QCOMPARE(seq[1].toObject().value(QStringLiteral("take")).toString(), QStringLiteral("take-002"));
+        QCOMPARE(id(seq, 1), QStringLiteral("auto-cut-2"));
+        s.insert(QStringLiteral("currentCut"), QStringLiteral("cut-2"));
+        QCOMPARE(SceneCuts::current(s), QStringLiteral("cut-2"));
+        s = SceneCuts::choose(s, QStringLiteral("cut-2"), QStringLiteral("take-001"));
+        QCOMPARE(s.value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-001"));
+    }
+
     void explicitCutDropsMissingTakes()
     {
         QJsonObject scene{{QStringLiteral("clips"), QJsonArray{Cut::makeClip(QStringLiteral("take-002")), Cut::makeClip(QStringLiteral("gone"))}}};

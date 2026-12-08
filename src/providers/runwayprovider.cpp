@@ -74,7 +74,7 @@ void RunwayProvider::start(Job *job)
                 {QStringLiteral("character"), QJsonObject{{QStringLiteral("type"), QStringLiteral("image")}, {QStringLiteral("uri"), net::dataUri(refs.first())}}},
                 {QStringLiteral("reference"), QJsonObject{{QStringLiteral("type"), QStringLiteral("video")}, {QStringLiteral("uri"), net::dataUri(video)}}}};
     } else {
-        job->fail(tr("Runway cannot do \"%1\" in Genesis Video yet.").arg(cap));
+        job->fail(tr("Runway cannot do \"%1\" in Genesis Studio yet.").arg(cap));
         return;
     }
     job->setProgress(-1, tr("Uploading to Runway…"));

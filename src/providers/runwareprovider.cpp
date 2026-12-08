@@ -39,7 +39,7 @@ QSize imageSize(const QString &model, const QString &ar)
 
 QSize videoSize(const QString &model, const QString &ar, const QString &resolution)
 {
-    const bool hd = resolution == QLatin1String("1080p");
+    const bool hd = resolution == QLatin1String("1080p") && !model.endsWith(QLatin1String("-flash"));
     if (model.startsWith(QLatin1String("klingai:"))) // Kling 3 Pro: 1080p only
         return pick(ar, {1920, 1080}, {1440, 1440}, {1080, 1920}, {1920, 1080}, {1080, 1920});
     if (model.startsWith(QLatin1String("bytedance:seedance")))
@@ -50,6 +50,14 @@ QSize videoSize(const QString &model, const QString &ar, const QString &resoluti
     if (hd)
         return tall ? QSize(1080, 1920) : QSize(1920, 1080);
     return tall ? QSize(720, 1280) : QSize(1280, 720);
+}
+
+QList<int> seconds(int from, int to)
+{
+    QList<int> all;
+    for (int s = from; s <= to; ++s)
+        all << s;
+    return all;
 }
 
 int snapDuration(const QList<int> &allowed, int want)
@@ -88,6 +96,12 @@ QList<ModelInfo> RunwareProvider::builtInModels() const
         ModelInfo{id(), QStringLiteral("google:3@2"), QStringLiteral("Veo 3.1"), {Cap::Video, Cap::VideoExtend}, 3, true, vidAr, {4, 6, 8},
                   QStringLiteral("8 s with reference images; extending adds 7 s.")}.frames(true, true),
         ModelInfo{id(), QStringLiteral("google:3@3"), QStringLiteral("Veo 3.1 Fast"), {Cap::Video, Cap::VideoExtend}, 3, true, vidAr, {4, 6, 8}, {}}.frames(true, true),
+        ModelInfo{id(), QStringLiteral("klingai:kling@o1-standard"), QStringLiteral("Kling O1 (video edit)"), {Cap::VideoEdit}, 4, true, {}, {},
+                  QStringLiteral("Edits a video from an instruction; keeps its size, length and sound.")},
+        ModelInfo{id(), QStringLiteral("bytedance:seedance@2.5-flash"), QStringLiteral("Seedance 2.5 Flash"), {Cap::Video, Cap::VideoEdit}, 9, true, imgAr, seconds(4, 30),
+                  QStringLiteral("Edits keep the video's length; 720p at most.")}.frames(true, true),
+        ModelInfo{id(), QStringLiteral("bytedance:seedance@2.5"), QStringLiteral("Seedance 2.5"), {Cap::Video, Cap::VideoEdit}, 9, true, imgAr, seconds(4, 30),
+                  QStringLiteral("Edits keep the video's length.")}.frames(true, true),
         ModelInfo{id(), QStringLiteral("bytedance:seedance@2.0"), QStringLiteral("Seedance 2.0"), {Cap::Video}, 9, false, imgAr, {4, 5, 6, 8, 10, 12, 15}, {}}.frames(true, true),
         ModelInfo{id(), QStringLiteral("klingai:kling-video@3-pro"), QStringLiteral("Kling 3 Pro"), {Cap::Video}, 4, false,
                   {QStringLiteral("16:9"), QStringLiteral("1:1"), QStringLiteral("9:16")}, {5, 10}, QStringLiteral("1080p only.")},
@@ -168,9 +182,27 @@ QJsonObject RunwareProvider::buildTask(Job *job, const QString &taskUuid) const
         if (!inputs.isEmpty())
             task.insert(QStringLiteral("inputs"), inputs);
         const bool extending = (cap == Cap::VideoExtend || cap == Cap::VideoEdit) && !job->refVideo().isEmpty();
+        // Seedance 2.5 edits in place when told to: settings.operation "edit", duration "auto"
+        // (the source's length), and a prompt that addresses the source as @Video1 and leads
+        // with an edit verb.
+        if (cap == Cap::VideoEdit && extending && job->model.startsWith(QLatin1String("bytedance:seedance@2.5"))) {
+            QString prompt = job->prompt();
+            const QString lead = QStringLiteral("Edit the attached video.");
+            prompt = prompt.startsWith(lead) ? QStringLiteral("Edit @Video1:") + prompt.mid(lead.size())
+                                             : QStringLiteral("Edit @Video1: ") + prompt;
+            task.insert(QStringLiteral("positivePrompt"), prompt);
+            task.insert(QStringLiteral("settings"), QJsonObject{{QStringLiteral("operation"), QStringLiteral("edit")}});
+            task.insert(QStringLiteral("duration"), QStringLiteral("auto"));
+            task.insert(QStringLiteral("resolution"), params.value(QStringLiteral("resolution")).toString(QStringLiteral("720p")));
+            task.remove(QStringLiteral("width"));
+            task.remove(QStringLiteral("height"));
+            return task;
+        }
         const int want = params.value(QStringLiteral("duration")).toInt(0);
         int duration = want;
-        if (job->model.startsWith(QLatin1String("google:3@"))) {
+        if (cap == Cap::VideoEdit && extending) {
+            duration = 0; // an edit keeps the input's length (Kling O1 rejects duration here)
+        } else if (job->model.startsWith(QLatin1String("google:3@"))) {
             // Veo: 8 s with reference images, 7 s when extending, otherwise 4, 6 or 8.
             if (extending)
                 duration = 7;
@@ -180,6 +212,8 @@ QJsonObject RunwareProvider::buildTask(Job *job, const QString &taskUuid) const
                 duration = snapDuration({4, 6, 8}, want > 0 ? want : 8);
         } else if (want > 0 && job->model.startsWith(QLatin1String("klingai:"))) {
             duration = std::clamp(want, 3, 15);
+        } else if (want > 0 && job->model.startsWith(QLatin1String("bytedance:seedance@2.5"))) {
+            duration = std::clamp(want, 4, 30);
         } else if (want > 0 && job->model.startsWith(QLatin1String("bytedance:seedance"))) {
             duration = std::clamp(want, 4, 15);
         }
@@ -190,6 +224,8 @@ QJsonObject RunwareProvider::buildTask(Job *job, const QString &taskUuid) const
             task.remove(QStringLiteral("width"));
             task.remove(QStringLiteral("height"));
         }
+        if (cap == Cap::VideoEdit && extending && job->model.startsWith(QLatin1String("klingai:")))
+            task.insert(QStringLiteral("providerSettings"), QJsonObject{{QStringLiteral("klingai"), QJsonObject{{QStringLiteral("keepOriginalSound"), true}}}});
         if (job->model.startsWith(QLatin1String("google:")))
             task.insert(QStringLiteral("providerSettings"), QJsonObject{{QStringLiteral("google"), QJsonObject{{QStringLiteral("generateAudio"), true}}}});
     }
@@ -205,12 +241,68 @@ void RunwareProvider::start(Job *job)
     const QString cap = job->capability();
     if (cap != Cap::Image && cap != Cap::ImageEdit && cap != Cap::Video && cap != Cap::VideoExtend
         && cap != Cap::VideoEdit && cap != Cap::Voice) {
-        job->fail(tr("Runware cannot do \"%1\" in Genesis Video yet.").arg(cap));
+        job->fail(tr("Runware cannot do \"%1\" in Genesis Studio yet.").arg(cap));
         return;
     }
     const QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
     job->setState({{QStringLiteral("taskUUID"), uuid}});
-    send(job, buildTask(job, uuid));
+    uploadVideos(job, buildTask(job, uuid));
+}
+
+void RunwareProvider::uploadVideos(Job *job, QJsonObject task)
+{
+    // Video inputs take a URL or a Runware media UUID: upload inline videos first (mediaStorage).
+    auto inputs = task.value(QStringLiteral("inputs")).toObject();
+    QString field;
+    int index = -1;
+    if (inputs.value(QStringLiteral("video")).toString().startsWith(QLatin1String("data:"))) {
+        field = QStringLiteral("video");
+    } else {
+        const auto refs = inputs.value(QStringLiteral("referenceVideos")).toArray();
+        for (int i = 0; i < refs.size() && index < 0; ++i)
+            if (refs[i].toString().startsWith(QLatin1String("data:"))) {
+                field = QStringLiteral("referenceVideos");
+                index = i;
+            }
+    }
+    if (field.isEmpty()) {
+        send(job, task);
+        return;
+    }
+    const QString data = index < 0 ? inputs.value(field).toString() : inputs.value(field).toArray().at(index).toString();
+    const QString uploadId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QJsonObject upload{{QStringLiteral("taskType"), QStringLiteral("mediaStorage")},
+                             {QStringLiteral("taskUUID"), uploadId},
+                             {QStringLiteral("operation"), QStringLiteral("upload")},
+                             {QStringLiteral("media"), data}};
+    job->setProgress(-1, tr("Uploading video to Runware…"));
+    auto req = net::request(QUrl(kUrl), headers(), 600000);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    auto *reply = nam()->post(req, QJsonDocument(QJsonArray{upload}).toJson(QJsonDocument::Compact));
+    net::onFinished(reply, job, [this, job, task, field, index, uploadId](const net::Response &r) mutable {
+        for (const auto &ev : r.json().value(QStringLiteral("errors")).toArray()) {
+            job->fail(tr("Runware upload: %1").arg(ev.toObject().value(QStringLiteral("message")).toString()));
+            return;
+        }
+        QString media;
+        for (const auto &dv : r.json().value(QStringLiteral("data")).toArray())
+            if (dv.toObject().value(QStringLiteral("taskUUID")).toString() == uploadId)
+                media = dv.toObject().value(QStringLiteral("mediaUUID")).toString();
+        if (!r.ok() || media.isEmpty()) {
+            job->fail(r.ok() ? tr("Runware upload returned no media id.") : r.errorMessage());
+            return;
+        }
+        auto inputs = task.value(QStringLiteral("inputs")).toObject();
+        if (index < 0) {
+            inputs.insert(field, media);
+        } else {
+            auto arr = inputs.value(field).toArray();
+            arr[index] = media;
+            inputs.insert(field, arr);
+        }
+        task.insert(QStringLiteral("inputs"), inputs);
+        uploadVideos(job, task); // any further inline videos, then send
+    });
 }
 
 QSize RunwareProvider::closestSupportedSize(const QString &message, QSize want)

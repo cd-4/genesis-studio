@@ -216,12 +216,25 @@ public:
     Q_INVOKABLE void moveScene(const QString &slug, int index);
     Q_INVOKABLE QVariantList mentionSuggestions(const QString &prefix) const;
     Q_INVOKABLE QVariantList resolveCast(const QString &scene) const;
-    Q_INVOKABLE QVariantMap composeScene(const QString &scene, const QString &modelKey = {});
-    Q_INVOKABLE QString generateTake(const QString &scene, const QString &modelKey = {}, const QString &promptOverride = {});
+    // `cut` empty = the cut being worked on.
+    Q_INVOKABLE QVariantMap composeScene(const QString &scene, const QString &modelKey = {}, const QString &cut = {});
+    Q_INVOKABLE QString generateTake(const QString &scene, const QString &modelKey = {}, const QString &promptOverride = {},
+                                     const QString &cut = {});
+    // Shows the take and makes it the chosen take of its cut.
     Q_INVOKABLE void selectTake(const QString &scene, const QString &take);
+    // Cuts: the shots a scene is made of, each with its own takes (see SceneCuts).
+    Q_INVOKABLE QString addCut(const QString &scene, const QString &afterCut = {});
+    Q_INVOKABLE void updateCut(const QString &scene, const QString &cut, const QVariantMap &fields);
+    Q_INVOKABLE void removeCut(const QString &scene, const QString &cut);
+    Q_INVOKABLE void moveCut(const QString &scene, const QString &cut, int index);
+    Q_INVOKABLE void selectCut(const QString &scene, const QString &cut);
+    Q_INVOKABLE QVariantList sceneCuts(const QString &scene) const;
     Q_INVOKABLE void removeTake(const QString &scene, const QString &take);
     Q_INVOKABLE void importTake(const QString &scene, const QString &fileUrl);
     Q_INVOKABLE void updateTake(const QString &scene, const QString &take, const QVariantMap &fields);
+    // Trims a take to [in, out] seconds of its video (out < 0 = to the end; 0 and -1 clear the trim).
+    // The scene plays the trimmed part; sequence clips still on the old trim follow it.
+    Q_INVOKABLE void trimTake(const QString &scene, const QString &take, double in, double out);
     Q_INVOKABLE QString generateVoiceLine(const QString &scene, int dialogueIndex, const QString &modelKey = {});
 
     // ---- the cut: clips (ranges of takes) that make up a scene
@@ -239,10 +252,15 @@ public:
     Q_INVOKABLE QString extendTake(const QString &scene, const QString &take, const QString &instruction,
                                    int duration = 5, const QString &modelKey = {}, const QString &promptOverride = {});
     // which: "first" or "last". rel empty clears it.
-    Q_INVOKABLE void setSceneFrame(const QString &scene, const QString &which, const QString &rel);
+    // First/last frame of a cut (`cut` empty = the cut being worked on).
+    Q_INVOKABLE void setSceneFrame(const QString &scene, const QString &which, const QString &rel, const QString &cut = {});
     Q_INVOKABLE QString grabFrame(const QString &scene, const QString &take, double time);
     Q_INVOKABLE bool useLastFrameOfPreviousScene(const QString &scene);
+    // The last frame of the previous cut's chosen take becomes this cut's first frame.
+    Q_INVOKABLE bool useLastFrameOfPreviousCut(const QString &scene, const QString &cut = {});
     Q_INVOKABLE void importSceneFrame(const QString &scene, const QString &which, const QString &fileUrl);
+    // Grabs the frame at `time` of `take` as the first frame of the cut after the take's cut.
+    Q_INVOKABLE bool frameToNextCut(const QString &scene, const QString &take, double time);
 
     // ---- undo / redo
     Q_INVOKABLE void undo();
@@ -269,6 +287,12 @@ public:
     // the take in place of the section, as a new take; discarding drops it.
     Q_INVOKABLE void approveEdit(const QString &scene, const QString &edit);
     Q_INVOKABLE void discardEditResult(const QString &scene, const QString &edit);
+    // The edited sections of `take`'s original: [{in, out (base time), start, end (this take's
+    // time), options: [{edit, label}] ("" = original), chosen}].
+    Q_INVOKABLE QVariantList takeSections(const QString &scene, const QString &take) const;
+    // Shows `edit` ("" = the original) for the section starting at `sectionIn`, selecting (or
+    // stitching) the take with that combination.
+    Q_INVOKABLE void chooseSection(const QString &scene, const QString &take, double sectionIn, const QString &edit);
 
     // ---- timeline
     Q_INVOKABLE QVariantList timeline() const;
@@ -355,6 +379,8 @@ private:
     void addRecent(const QString &path);
     QElapsedTimer m_lastRecentTouch;
     ScrollSpeed *m_scroll = nullptr;
+    void chooseTake(const QString &scene, const QString &take, bool show = true);
+    QJsonObject sceneForCut(const QJsonObject &scene, const QString &cut) const;
     QString pathFromUrl(const QString &url) const;
     ModelLimits limitsFor(const QString &modelKey) const;
     QString resolveModel(const QString &capability, const QString &explicitKey) const;
@@ -366,6 +392,8 @@ private:
     void openedProject();
     double takeDuration(const QString &scene, const QString &take) const;
     QJsonArray materializedClips(const QString &scene) const;
+    QString baseTake(const QString &scene, const QString &take) const;
+    void showCombination(const QString &scene, const QString &base, QStringList picks);
     void saveClips(const QString &scene, const QJsonArray &clips, const QString &label);
 
     QString m_configDir;

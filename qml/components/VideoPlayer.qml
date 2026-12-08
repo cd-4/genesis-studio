@@ -14,8 +14,17 @@ ColumnLayout {
     onSourceChanged: if (player.source.toString() !== source.toString()) player.source = source
     property alias player: player
     property alias overlay: overlayItem
+    // Items parented here line up with the scrubber: x = 0 is the start of the video and
+    // width is its end (see ScenesView's edited-section dropdowns).
+    property alias scrubBand: band
+    property real scrubBandHeight: 0
+    readonly property real scrubHandle: scrub.handle ? scrub.handle.implicitWidth : 0
     property bool loop: false
-    property real fps: 24
+    // The video's own frame rate when it reports one, so frame steps land on real frames.
+    readonly property real fps: {
+        const r = player.metaData.value(MediaMetaData.VideoFrameRate)
+        return r > 0 ? r : 24
+    }
     readonly property real position: player.position / 1000
     readonly property real duration: player.duration / 1000
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
@@ -26,7 +35,10 @@ ColumnLayout {
     function seek(seconds) { player.position = Math.max(0, Math.min(player.duration, seconds * 1000)) }
     function step(frames) {
         player.pause()
-        seek(position + frames / fps)
+        // Go to the middle of the target frame so rounding to whole milliseconds can't
+        // leave the player on the frame it started from.
+        const frame = Math.floor(position * fps + 0.001) + frames
+        seek((Math.max(0, frame) + 0.5) / fps)
     }
     function toggle() { playing ? player.pause() : player.play() }
 
@@ -104,6 +116,18 @@ ColumnLayout {
             ToolTip.visible: hovered; ToolTip.text: qsTr("Loop")
         }
         Slider { id: volumeSlider; from: 0; to: 1; value: 0.8; Layout.preferredWidth: 70 }
+    }
+
+    Item {
+        Layout.fillWidth: true
+        Layout.preferredHeight: root.scrubBandHeight
+        visible: root.scrubBandHeight > 0
+        Item {
+            id: band
+            x: scrub.x + scrub.leftPadding + scrubHandle / 2
+            width: Math.max(0, scrub.availableWidth - scrubHandle)
+            height: root.scrubBandHeight
+        }
     }
 
     Shortcut { sequence: "Space"; enabled: root.visible && player.source.toString() !== ""; onActivated: root.toggle() }

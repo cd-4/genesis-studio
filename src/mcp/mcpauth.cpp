@@ -196,9 +196,9 @@ void McpAuth::obtainClientId()
 
     const QString registration = m_as.value(QStringLiteral("registration_endpoint")).toString();
     if (!registration.isEmpty()) {
-        emit status(tr("Registering Genesis Video with the server…"));
-        const QJsonObject body{{QStringLiteral("client_name"), QStringLiteral("Genesis Video")},
-                               {QStringLiteral("client_uri"), QStringLiteral("https://github.com/cd-4/director")},
+        emit status(tr("Registering Genesis Studio with the server…"));
+        const QJsonObject body{{QStringLiteral("client_name"), QStringLiteral("Genesis Studio")},
+                               {QStringLiteral("client_uri"), QStringLiteral("https://github.com/cd-4/genesis-studio")},
                                {QStringLiteral("redirect_uris"), QJsonArray{m_redirectUri}},
                                {QStringLiteral("grant_types"), QJsonArray{QStringLiteral("authorization_code"), QStringLiteral("refresh_token")}},
                                {QStringLiteral("response_types"), QJsonArray{QStringLiteral("code")}},

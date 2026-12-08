@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 project(Director
     VERSION 0.1.0
     DESCRIPTION "AI-forward video editor"
-    HOMEPAGE_URL "https://github.com/cd-4/director"
+    HOMEPAGE_URL "https://github.com/cd-4/genesis-studio"
     LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -104,9 +104,9 @@ qt_add_qml_module(director
 target_link_libraries(director PRIVATE directorcore Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia)
 
 set_target_properties(director PROPERTIES
-    OUTPUT_NAME "GenesisVideo"
+    OUTPUT_NAME "GenesisStudio"
     MACOSX_BUNDLE_GUI_IDENTIFIER io.github.cd-4.director
-    MACOSX_BUNDLE_BUNDLE_NAME "Genesis Video"
+    MACOSX_BUNDLE_BUNDLE_NAME "Genesis Studio"
     MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
     MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/packaging/macos/Info.plist.in

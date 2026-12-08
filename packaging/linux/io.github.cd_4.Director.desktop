@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Genesis Video
+Name=Genesis Studio
 GenericName=AI Video Editor
 Comment=Make films with generative AI: vibe, characters, locations, scenes and graybox edits
-Exec=GenesisVideo %f
+Exec=GenesisStudio %f
 Icon=io.github.cd_4.Director
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;

@@ -217,7 +217,7 @@ Dialog {
                     Layout.leftMargin: Theme.pad
                     Layout.rightMargin: Theme.pad
                     title: qsTr("Add an MCP server")
-                    subtitle: qsTr("Any generation service with a remote MCP server (Streamable HTTP). Genesis Video signs in with OAuth when the server asks for it.")
+                    subtitle: qsTr("Any generation service with a remote MCP server (Streamable HTTP). Genesis Studio signs in with OAuth when the server asks for it.")
                     RowLayout {
                         Layout.fillWidth: true
                         Field { id: mcpName; Layout.preferredWidth: 200; label: qsTr("Name") }
@@ -346,12 +346,12 @@ Dialog {
                     Slider {
                         id: scrollSlider
                         Layout.fillWidth: true
-                        from: 0.5; to: 5; stepSize: 0.25
+                        from: 0.5; to: 8; stepSize: 0.25
                         value: App.scrollSpeed
                         onMoved: App.scrollSpeed = value
                     }
                     Text { text: scrollSlider.value.toFixed(2) + "×"; color: Theme.textDim; Layout.preferredWidth: 50 }
-                    AppButton { compact: true; kind: "ghost"; text: qsTr("Reset"); enabled: App.scrollSpeed !== 1; onClicked: App.scrollSpeed = 1 }
+                    AppButton { compact: true; kind: "ghost"; text: qsTr("Reset"); enabled: App.scrollSpeed !== 3; onClicked: App.scrollSpeed = 3 }
                 }
                 Text {
                     Layout.fillWidth: true
@@ -369,7 +369,7 @@ Dialog {
             spacing: Theme.gap
             Item { Layout.preferredHeight: 20 }
             Image { source: "qrc:/qt/qml/Director/resources/icons/director.svg"; sourceSize.width: 80; sourceSize.height: 80; Layout.alignment: Qt.AlignHCenter }
-            Text { text: "Genesis Video " + App.version; color: Theme.text; font.pixelSize: Theme.fontTitle; font.weight: Font.Bold; Layout.alignment: Qt.AlignHCenter }
+            Text { text: "Genesis Studio " + App.version; color: Theme.text; font.pixelSize: Theme.fontTitle; font.weight: Font.Bold; Layout.alignment: Qt.AlignHCenter }
             Text { text: qsTr("An open-source, AI-forward video editor."); color: Theme.textDim; Layout.alignment: Qt.AlignHCenter }
             Text { text: qsTr("MIT licensed · Built with Qt and FFmpeg"); color: Theme.textFaint; Layout.alignment: Qt.AlignHCenter }
             Text {
@@ -377,7 +377,7 @@ Dialog {
                 color: App.ffmpegAvailable ? Theme.success : Theme.warning
                 Layout.alignment: Qt.AlignHCenter
             }
-            AppButton { text: qsTr("Project page ↗"); Layout.alignment: Qt.AlignHCenter; onClicked: Qt.openUrlExternally("https://github.com/cd-4/director") }
+            AppButton { text: qsTr("Project page ↗"); Layout.alignment: Qt.AlignHCenter; onClicked: Qt.openUrlExternally("https://github.com/cd-4/genesis-studio") }
             Item { Layout.fillHeight: true }
         }
     }

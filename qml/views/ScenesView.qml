@@ -22,6 +22,14 @@ Item {
         return null
     }
     readonly property var detectedCast: { App.revision; return scene ? App.resolveCast(scene.slug) : [] }
+    // The scene's cuts (shots), and the one being worked on: its takes are listed and generated.
+    readonly property var cuts: { App.revision; return scene ? App.sceneCuts(scene.slug) : [] }
+    readonly property var cut: { for (const c of cuts) if (c.current) return c; return cuts.length ? cuts[0] : null }
+    readonly property int cutIndex: cut ? cuts.findIndex(c => c.id === cut.id) : -1
+    function cutOf(t) { return t.cut && cuts.some(c => c.id === t.cut) ? t.cut : (cuts.length ? cuts[0].id : "") }
+    readonly property var cutTakes: scene && cut ? (scene.takes || []).filter(t => cutOf(t) === cut.id) : []
+    readonly property var cutParams: cut && cut.params ? cut.params : ({})
+    function updateCut(fields) { if (cut) App.updateCut(selected, cut.id, fields) }
     property string editing: "" // edit id open in the graybox editor
 
     onSceneChanged: if (!scene) Qt.callLater(() => { if (!root.scene && App.scenes.length > 0) App.currentScene = App.scenes[0].slug })
@@ -29,7 +37,7 @@ Item {
 
     function update(fields) { App.updateScene(selected, fields) }
     function previewPrompt() {
-        preview.openWith("video", ["video", "motionRef"], scene ? (scene.model || "") : "", (k) => App.composeScene(root.selected, k))
+        preview.openWith("video", ["video", "motionRef"], scene ? (scene.model || "") : "", (k) => App.composeScene(root.selected, k, root.cut ? root.cut.id : ""))
     }
     function castRows() { return scene ? (scene.cast || []).slice() : [] }
     function charName(slug) { for (const c of App.characters) if (c.slug === slug) return c.name; return slug }
@@ -43,9 +51,42 @@ Item {
     }
     PromptPreview {
         id: preview
-        onGenerate: (key, text) => App.generateTake(root.selected, key, text)
+        onGenerate: (key, text) => App.generateTake(root.selected, key, text, root.cut ? root.cut.id : "")
     }
     MediaPlayer { id: audioPlayer; audioOutput: AudioOutput {} }
+
+    Dialog {
+        id: deleteCut
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Delete cut %1?").arg(root.cutIndex + 1)
+        standardButtons: Dialog.Yes | Dialog.Cancel
+        Text {
+            width: 360
+            wrapMode: Text.WordWrap
+            color: Theme.text
+            text: qsTr("Its %n take(s) are deleted too. Undo brings them back.", "", root.cut ? root.cut.takeCount : 0)
+        }
+        onAccepted: App.removeCut(root.selected, root.cut.id)
+    }
+
+    // Asks before deleting a scene (it takes its cuts and takes with it).
+    Dialog {
+        id: deleteScene
+        property var scene: null
+        function ask(sc) { scene = sc; open() }
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Delete “%1”?").arg(scene ? scene.title : "")
+        standardButtons: Dialog.Yes | Dialog.Cancel
+        Text {
+            width: 360
+            wrapMode: Text.WordWrap
+            color: Theme.text
+            text: qsTr("The scene and its %n take(s) are deleted. Undo (Ctrl+Z) brings them back.", "", deleteScene.scene ? (deleteScene.scene.takes || []).length : 0)
+        }
+        onAccepted: if (scene) App.removeScene(scene.slug)
+    }
 
     function frameToNextScene() {
         const i = App.scenes.findIndex(s => s.slug === root.selected)
@@ -159,7 +200,9 @@ Item {
                         onClicked: App.currentScene = modelData.slug
                         background: Rectangle { radius: Theme.radius; color: parent.highlighted ? Theme.accentSoft : parent.hovered ? Theme.hover : "transparent" }
                         readonly property var take: {
-                            for (const t of modelData.takes || []) if (t.id === modelData.selectedTake) return t
+                            // The scene's first shot: the first cut with a chosen take.
+                            const picks = (modelData.cuts || []).map(c => c.selectedTake).filter(t => !!t).concat([modelData.selectedTake])
+                            for (const id of picks) for (const t of modelData.takes || []) if (t.id === id) return t
                             return null
                         }
                         contentItem: RowLayout {
@@ -183,6 +226,12 @@ Item {
                                 AppButton { compact: true; kind: "ghost"; glyph: "▴"; implicitHeight: 20; enabled: sceneItem.index > 0; onClicked: App.moveScene(sceneItem.modelData.slug, sceneItem.index - 1) }
                                 AppButton { compact: true; kind: "ghost"; glyph: "▾"; implicitHeight: 20; enabled: sceneItem.index < App.scenes.length - 1; onClicked: App.moveScene(sceneItem.modelData.slug, sceneItem.index + 1) }
                             }
+                            AppButton {
+                                visible: sceneItem.hovered || sceneItem.highlighted
+                                compact: true; kind: "ghost"; glyph: "✕"
+                                ToolTip.visible: hovered; ToolTip.delay: 500; ToolTip.text: qsTr("Delete scene")
+                                onClicked: deleteScene.ask(sceneItem.modelData)
+                            }
                         }
                     }
                 }
@@ -195,14 +244,19 @@ Item {
             Layout.alignment: Qt.AlignCenter
             glyph: "▣"
             title: qsTr("No scenes yet")
-            text: qsTr("A scene is one generated clip. Describe what happens, mention characters with @Name, pick the location, and Genesis Video builds the VIBE / CHARACTERS / SETTING / SCENE prompt with the right reference sheets.")
+            text: qsTr("A scene is one generated clip. Describe what happens, mention characters with @Name, pick the location, and Genesis Studio builds the VIBE / CHARACTERS / SETTING / SCENE prompt with the right reference sheets.")
             AppButton { kind: "primary"; text: qsTr("New scene"); onClicked: App.currentScene = App.addScene("") }
         }
 
         // ------------------------------------------------------------- editor
+        ColumnLayout {
+            visible: root.scene !== null && root.editing === ""
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
         ScrollView {
             id: scroll
-            visible: root.scene !== null && root.editing === ""
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth
@@ -224,7 +278,7 @@ Item {
                         value: root.scene ? root.scene.title : ""
                         onEdited: (t, k) => App.updateScene(k, { title: t })
                     }
-                    AppButton { kind: "danger"; text: qsTr("Delete scene"); onClicked: App.removeScene(root.selected) }
+                    AppButton { kind: "danger"; text: qsTr("Delete scene"); onClicked: deleteScene.ask(root.scene) }
                 }
 
                 // ---- player + takes
@@ -232,12 +286,256 @@ Item {
                     Layout.fillWidth: true
                     Layout.leftMargin: 24
                     Layout.rightMargin: 24
-                    title: qsTr("Takes")
+                    title: qsTr("Cuts & takes")
+                    subtitle: qsTr("A scene is a run of cuts (shots). Each cut has its own takes: iterate on them, and the one you pick plays in the scene.")
+
+                    // ---- the cuts, in order
+                    ScrollView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 118
+                        ScrollBar.vertical.policy: ScrollBar.AlwaysOff
+                        Row {
+                            spacing: 8
+                            Repeater {
+                                model: root.cuts
+                                delegate: Rectangle {
+                                    id: cutTile
+                                    required property var modelData
+                                    required property int index
+                                    width: 170; height: 108
+                                    radius: Theme.radius
+                                    color: modelData.current ? Theme.raised : Theme.panel
+                                    border.color: modelData.current ? Theme.accent : Theme.borderStrong
+                                    border.width: modelData.current ? 2 : 1
+                                    Image {
+                                        id: cutThumb
+                                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 4 }
+                                        height: 66
+                                        fillMode: Image.PreserveAspectCrop
+                                        clip: true
+                                        source: cutTile.modelData.video ? App.thumbnail(cutTile.modelData.video, App.thumbRevision) : ""
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            visible: !cutTile.modelData.video
+                                            color: Theme.bg
+                                            Text { anchors.centerIn: parent; text: qsTr("No take yet"); color: Theme.textFaint; font.pixelSize: Theme.fontSmall }
+                                        }
+                                    }
+                                    Text {
+                                        anchors { left: parent.left; right: parent.right; top: cutThumb.bottom; margins: 6; topMargin: 4 }
+                                        text: (cutTile.index + 1) + ". " + (cutTile.modelData.title || cutTile.modelData.description || qsTr("Cut %1").arg(cutTile.index + 1))
+                                        color: Theme.text; font.pixelSize: Theme.fontSmall; font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 6; bottomMargin: 4 }
+                                        text: qsTr("%n take(s)", "", cutTile.modelData.takeCount)
+                                              + (cutTile.modelData.duration > 0 ? " · " + cutTile.modelData.duration.toFixed(1) + "s" : "")
+                                        color: Theme.textDim; font.pixelSize: Theme.fontSmall - 1
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: App.selectCut(root.selected, cutTile.modelData.id)
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                width: 110; height: 108; radius: Theme.radius; color: "transparent"; border.color: Theme.borderStrong
+                                Text { anchors.centerIn: parent; text: qsTr("+ Cut"); color: Theme.textDim }
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: App.addCut(root.selected, root.cut ? root.cut.id : "") }
+                                ToolTip.visible: hoverCut.hovered; ToolTip.text: qsTr("Add a cut after the selected one")
+                                HoverHandler { id: hoverCut }
+                            }
+                        }
+                    }
+
+                    // ---- the selected cut
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: root.cut !== null
+                        Field {
+                            Layout.fillWidth: true
+                            label: qsTr("Cut %1 title").arg(root.cutIndex + 1)
+                            placeholder: qsTr("e.g. Badge close-up")
+                            key: root.selected + "/" + (root.cut ? root.cut.id : "")
+                            value: root.cut ? (root.cut.title || "") : ""
+                            onEdited: (t, k) => App.updateCut(k.split("/")[0], k.split("/")[1], { title: t })
+                        }
+                        AppButton { compact: true; kind: "ghost"; glyph: "◀"; enabled: root.cutIndex > 0; onClicked: App.moveCut(root.selected, root.cut.id, root.cutIndex - 1)
+                                    ToolTip.visible: hovered; ToolTip.text: qsTr("Move earlier") }
+                        AppButton { compact: true; kind: "ghost"; glyph: "▶"; enabled: root.cutIndex >= 0 && root.cutIndex < root.cuts.length - 1; onClicked: App.moveCut(root.selected, root.cut.id, root.cutIndex + 1)
+                                    ToolTip.visible: hovered; ToolTip.text: qsTr("Move later") }
+                        AppButton { compact: true; kind: "danger"; text: qsTr("Delete cut"); enabled: root.cuts.length > 1; onClicked: deleteCut.open() }
+                    }
+                    TextArea2 {
+                        Layout.fillWidth: true
+                        visible: root.cut !== null
+                        label: qsTr("This cut (the shot to generate; the scene description below is the context)")
+                        minHeight: 70
+                        mentions: true
+                        placeholder: root.cuts.length > 1 ? qsTr("e.g. Close on @BuckJohnson's sheriff badge bouncing as he rides at dusk.")
+                                                          : qsTr("Optional: describe this shot. Leave empty to generate from the scene description alone.")
+                        key: root.selected + "/" + (root.cut ? root.cut.id : "")
+                        value: root.cut ? (root.cut.description || "") : ""
+                        onEdited: (t, k) => App.updateCut(k.split("/")[0], k.split("/")[1], { description: t })
+                    }
                     VideoPlayer {
                         id: player
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.min(440, scroll.availableWidth * 0.42)
                         source: root.selectedTake && root.selectedTake.video ? App.url(root.selectedTake.video) : ""
+                        scrubBandHeight: sectionStrip.sections.length ? 34 : 0
+
+                        // Edited sections: one dropdown per section to show the original or an edit.
+                        Item {
+                            id: sectionStrip
+                            parent: player.scrubBand
+                            width: parent ? parent.width : 0
+                            readonly property var sections: { App.revision; return root.selectedTake ? App.takeSections(root.selected, root.selectedTake.id) : [] }
+                            readonly property string base: root.selectedTake ? (root.selectedTake.base || root.selectedTake.id) : ""
+                            readonly property bool stitching: App.busyEdits[root.selected + "/" + base] !== undefined
+                            height: player.scrubBandHeight
+                            Repeater {
+                                model: sectionStrip.sections
+                                delegate: Item {
+                                    required property var modelData
+                                    readonly property real len: Math.max(0.001, player.duration)
+                                    x: Math.max(0, Math.min(modelData.start / len, 1)) * sectionStrip.width
+                                    width: Math.max(4, (Math.min(modelData.end, len) - modelData.start) / len * sectionStrip.width)
+                                    height: 32
+                                    Rectangle {
+                                        anchors { left: parent.left; right: parent.right; top: parent.top }
+                                        height: 4; radius: 2
+                                        color: modelData.chosen ? Theme.accent : Theme.borderStrong
+                                    }
+                                    ComboBox {
+                                        id: pick
+                                        y: 6
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: Math.max(parent.width, 130)
+                                        height: 26
+                                        font.pixelSize: Theme.fontSmall
+                                        enabled: !sectionStrip.stitching
+                                        textRole: "label"
+                                        model: modelData.options
+                                        currentIndex: Math.max(0, modelData.options.findIndex(o => o.edit === modelData.chosen))
+                                        displayText: sectionStrip.stitching ? qsTr("Stitching…") : currentText
+                                        onActivated: (i) => App.chooseSection(root.selected, root.selectedTake.id, modelData["in"], modelData.options[i].edit)
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: qsTr("Edited section %1 → %2: show the original or an edit").arg(Theme.formatTime(modelData.start)).arg(Theme.formatTime(modelData.end))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // ---- trim: the part of the take the scene plays
+                    ColumnLayout {
+                        id: trimBar
+                        Layout.fillWidth: true
+                        visible: root.selectedTake !== null
+                        spacing: 4
+                        readonly property real len: Math.max(0.001, player.duration > 0 ? player.duration : (root.selectedTake ? (root.selectedTake.duration || 0) : 0))
+                        readonly property real savedIn: root.selectedTake ? (root.selectedTake["in"] || 0) : 0
+                        readonly property real savedOut: root.selectedTake && root.selectedTake.out > 0 ? Math.min(root.selectedTake.out, len) : len
+                        // Live values while a handle is dragged.
+                        property real dragIn: -1
+                        property real dragOut: -1
+                        readonly property real tIn: dragIn >= 0 ? dragIn : savedIn
+                        readonly property real tOut: dragOut >= 0 ? dragOut : savedOut
+                        readonly property bool trimmed: savedIn > 0.01 || savedOut < len - 0.01
+                        function trim(a, b) { App.trimTake(root.selected, root.selectedTake.id, a, b >= len - 0.01 ? -1 : b) }
+
+                        // Playback stays inside the trim: play starts at the in point and stops (or
+                        // loops) at the out point. Scrubbing and the handles can still show the rest.
+                        Connections {
+                            target: player
+                            function onPositionChanged() {
+                                if (!trimBar.trimmed || !player.playing || trimBar.dragIn >= 0 || trimBar.dragOut >= 0)
+                                    return
+                                if (player.position >= trimBar.savedOut - 0.02) {
+                                    if (player.loop) { player.seek(trimBar.savedIn) }
+                                    else { player.player.pause(); player.seek(trimBar.savedOut) }
+                                }
+                            }
+                            function onPlayingChanged() {
+                                if (player.playing && trimBar.trimmed
+                                        && (player.position < trimBar.savedIn - 0.02 || player.position >= trimBar.savedOut - 0.05))
+                                    player.seek(trimBar.savedIn)
+                            }
+                            function onDurationChanged() {
+                                // A take just loaded: show its first kept frame.
+                                if (player.duration > 0 && trimBar.savedIn > 0.01 && player.position < 0.01)
+                                    player.seek(trimBar.savedIn)
+                            }
+                        }
+                        Shortcut { sequence: "I"; enabled: trimBar.visible && root.visible && root.editing === ""; onActivated: trimBar.trim(player.position, trimBar.savedOut) }
+                        Shortcut { sequence: "O"; enabled: trimBar.visible && root.visible && root.editing === ""; onActivated: trimBar.trim(trimBar.savedIn, player.position) }
+
+                        Item {
+                            id: track
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 22
+                            readonly property real px: width / trimBar.len
+                            Rectangle { anchors.verticalCenter: parent.verticalCenter; width: parent.width; height: 8; radius: 4; color: Theme.sunken }
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: trimBar.tIn * track.px
+                                width: Math.max(2, (trimBar.tOut - trimBar.tIn) * track.px)
+                                height: 8; radius: 4
+                                color: trimBar.trimmed || trimBar.dragIn >= 0 || trimBar.dragOut >= 0 ? Theme.accent : Theme.borderStrong
+                            }
+                            // playhead
+                            Rectangle { x: Math.min(track.width - 2, player.position * track.px); width: 2; height: parent.height; color: Theme.text; opacity: 0.6 }
+                            Repeater {
+                                model: ["in", "out"]
+                                delegate: Rectangle {
+                                    required property string modelData
+                                    readonly property bool isIn: modelData === "in"
+                                    width: 10; height: 22; radius: 3
+                                    x: (isIn ? trimBar.tIn : trimBar.tOut) * track.px - width / 2
+                                    color: handleArea.pressed || handleArea.containsMouse ? Theme.accent : Theme.text
+                                    MouseArea {
+                                        id: handleArea
+                                        anchors.fill: parent
+                                        anchors.margins: -4
+                                        hoverEnabled: true
+                                        cursorShape: Qt.SizeHorCursor
+                                        preventStealing: true
+                                        onPositionChanged: (m) => {
+                                            if (!pressed) return
+                                            const t = Math.max(0, Math.min(trimBar.len, mapToItem(track, m.x, 0).x / track.px))
+                                            if (parent.isIn) trimBar.dragIn = Math.min(t, trimBar.tOut - 0.1)
+                                            else trimBar.dragOut = Math.max(t, trimBar.tIn + 0.1)
+                                            player.seek(parent.isIn ? trimBar.dragIn : trimBar.dragOut)
+                                        }
+                                        onReleased: {
+                                            if (trimBar.dragIn >= 0 || trimBar.dragOut >= 0) trimBar.trim(trimBar.tIn, trimBar.tOut)
+                                            trimBar.dragIn = -1; trimBar.dragOut = -1
+                                        }
+                                    }
+                                    ToolTip.visible: handleArea.containsMouse && !handleArea.pressed
+                                    ToolTip.delay: 500
+                                    ToolTip.text: isIn ? qsTr("Drag to trim the start (I sets it at the playhead)") : qsTr("Drag to trim the end (O sets it at the playhead)")
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                color: trimBar.trimmed ? Theme.text : Theme.textDim
+                                font.pixelSize: Theme.fontSmall
+                                text: trimBar.trimmed
+                                      ? qsTr("Trimmed: %1 → %2 · plays %3 s of %4 s").arg(Theme.formatTime(trimBar.tIn)).arg(Theme.formatTime(trimBar.tOut))
+                                            .arg((trimBar.tOut - trimBar.tIn).toFixed(1)).arg(trimBar.len.toFixed(1))
+                                      : qsTr("Untrimmed · %1 s · drag the ends or press I / O").arg(trimBar.len.toFixed(1))
+                            }
+                            AppButton { compact: true; text: qsTr("Set in"); onClicked: trimBar.trim(player.position, trimBar.savedOut) }
+                            AppButton { compact: true; text: qsTr("Set out"); onClicked: trimBar.trim(trimBar.savedIn, player.position) }
+                            AppButton { compact: true; kind: "ghost"; text: qsTr("Clear trim"); enabled: trimBar.trimmed; onClicked: trimBar.trim(0, -1) }
+                        }
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -251,12 +549,10 @@ Item {
                                                        : qsTr("%1 · %2%3").arg(root.selectedTake.id).arg(root.selectedTake.provider + ":" + root.selectedTake.model)
                                                          .arg(root.selectedTake.edit ? qsTr(" · graybox edit of %1").arg(root.selectedTake.parentTake) : "")) : ""
                         }
-                        AppButton { compact: true; text: qsTr("Set in"); onClicked: App.updateTake(root.selected, root.selectedTake.id, { "in": player.position }) }
-                        AppButton { compact: true; text: qsTr("Set out"); onClicked: App.updateTake(root.selected, root.selectedTake.id, { out: player.position }) }
                         AppButton {
-                            compact: true; text: qsTr("+ Add to cut")
+                            compact: true; text: qsTr("+ Add to sequence")
                             onClicked: App.addClip(root.selected, root.selectedTake.id)
-                            ToolTip.visible: hovered; ToolTip.text: qsTr("Append this take to the scene's cut (see the Timeline).")
+                            ToolTip.visible: hovered; ToolTip.text: qsTr("Also play this take in the scene, after the rest (see the Timeline).")
                         }
                         AppButton {
                             compact: true; glyph: "⇥"; text: qsTr("Extend…")
@@ -272,8 +568,9 @@ Item {
                         visible: root.selectedTake !== null
                         Layout.fillWidth: true
                         Text { text: qsTr("Frame at playhead:"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
-                        AppButton { compact: true; text: qsTr("Use as next scene's first frame"); enabled: App.ffmpegAvailable; onClicked: root.frameToNextScene() }
-                        AppButton { compact: true; text: qsTr("Use as this scene's last frame"); enabled: App.ffmpegAvailable; onClicked: { const f = App.grabFrame(root.selected, root.selectedTake.id, player.position); if (f) App.setSceneFrame(root.selected, "last", f) } }
+                        AppButton { compact: true; text: qsTr("Next cut's first frame"); enabled: App.ffmpegAvailable && root.cutIndex < root.cuts.length - 1; onClicked: App.frameToNextCut(root.selected, root.selectedTake.id, player.position) }
+                        AppButton { compact: true; text: qsTr("Next scene's first frame"); enabled: App.ffmpegAvailable; onClicked: root.frameToNextScene() }
+                        AppButton { compact: true; text: qsTr("This cut's last frame"); enabled: App.ffmpegAvailable; onClicked: { const f = App.grabFrame(root.selected, root.selectedTake.id, player.position); if (f) App.setSceneFrame(root.selected, "last", f) } }
                         Item { Layout.fillWidth: true }
                     }
                     ScrollView {
@@ -283,7 +580,7 @@ Item {
                         Row {
                             spacing: 8
                             Repeater {
-                                model: root.scene ? (root.scene.takes || []).slice().reverse() : []
+                                model: root.cutTakes.slice().reverse()
                                 delegate: ImageTile {
                                     required property var modelData
                                     width: 150; height: 86
@@ -311,14 +608,14 @@ Item {
                             Layout.fillWidth: true
                             Text {
                                 text: root.scene && root.scene.clips && root.scene.clips.length
-                                      ? qsTr("Cut: %n clip(s)", "", parent.parent.clips.length)
-                                      : qsTr("Cut: the selected take (add takes to build a longer cut)")
+                                      ? qsTr("Scene sequence: %n clip(s), edited by hand", "", parent.parent.clips.length)
+                                      : qsTr("Scene sequence: the chosen take of each cut, in order")
                                 color: Theme.textDim; font.pixelSize: Theme.fontSmall
                                 Layout.fillWidth: true
                             }
                             AppButton {
                                 visible: !!(root.scene && root.scene.clips && root.scene.clips.length > 0)
-                                compact: true; kind: "ghost"; text: qsTr("Reset to selected take")
+                                compact: true; kind: "ghost"; text: qsTr("Reset to the cuts' takes")
                                 onClicked: App.resetCut(root.selected)
                             }
                         }
@@ -360,9 +657,15 @@ Item {
                                 model: root.scene ? (root.scene.edits || []) : []
                                 delegate: AppButton {
                                     required property var modelData
+                                    readonly property bool review: !!modelData.result && !modelData.approved
                                     compact: true
-                                    text: modelData.id + " (" + modelData.take + ")" + (App.busyEdits[root.selected + "/" + modelData.id] !== undefined ? " …" : "")
+                                    kind: review ? "primary" : "secondary"
+                                    text: modelData.id + " (" + modelData.take + ")"
+                                          + (App.busyEdits[root.selected + "/" + modelData.id] !== undefined ? " …"
+                                             : review ? qsTr(" · ready to review") : modelData.approved ? qsTr(" · approved") : "")
                                     onClicked: root.editing = modelData.id
+                                    ToolTip.visible: hovered && review
+                                    ToolTip.text: qsTr("Open it, preview the edited section and approve it to use it in the take.")
                                 }
                             }
                         }
@@ -570,41 +873,13 @@ Item {
                     }
                 }
 
-                // ---- generation
+                // ---- first / last frame
                 Card {
                     Layout.fillWidth: true
                     Layout.leftMargin: 24
                     Layout.rightMargin: 24
                     Layout.bottomMargin: 24
-                    title: qsTr("Generate")
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.pad
-                        ModelPicker {
-                            Layout.fillWidth: true
-                            label: qsTr("Video model")
-                            capability: "video"
-                            capabilities: ["video", "motionRef"]
-                            value: root.scene ? (root.scene.model || "") : ""
-                            onPicked: (k) => root.update({ model: k })
-                        }
-                        DurationSlider {
-                            Layout.preferredWidth: 220
-                            model: root.scene && root.scene.model ? root.scene.model : App.defaultModel("video")
-                            value: root.scene && root.scene.params ? (root.scene.params.duration || 8) : 8
-                            onMoved: (s) => root.update({ params: Object.assign({}, root.scene.params || {}, { duration: s }) })
-                        }
-                        ColumnLayout {
-                            spacing: 4
-                            Text { text: qsTr("Resolution"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
-                            ComboBox {
-                                readonly property var opts: ["720p", "1080p"]
-                                model: opts
-                                currentIndex: Math.max(0, opts.indexOf(root.scene && root.scene.params ? (root.scene.params.resolution || "720p") : "720p"))
-                                onActivated: (i) => root.update({ params: Object.assign({}, root.scene.params || {}, { resolution: opts[i] }) })
-                            }
-                        }
-                    }
+                    title: root.cuts.length > 1 ? qsTr("First & last frame of cut %1").arg(root.cutIndex + 1) : qsTr("First & last frame")
                     // ---- first / last frame control
                     RowLayout {
                         Layout.fillWidth: true
@@ -614,7 +889,7 @@ Item {
                             model: [{ which: "first", label: qsTr("First frame") }, { which: "last", label: qsTr("Last frame") }]
                             delegate: ColumnLayout {
                                 required property var modelData
-                                readonly property string rel: root.scene && root.scene.params ? (root.scene.params[modelData.which + "Frame"] || "") : ""
+                                readonly property string rel: root.cutParams[modelData.which + "Frame"] || ""
                                 readonly property bool supported: modelData.which === "first" ? !!parent.info.firstFrame : !!parent.info.lastFrame
                                 spacing: 4
                                 Text {
@@ -631,9 +906,11 @@ Item {
                                 RowLayout {
                                     AppButton {
                                         visible: modelData.which === "first"
-                                        compact: true; text: qsTr("From previous scene")
+                                        compact: true
+                                        text: root.cutIndex === 0 ? qsTr("From previous scene") : qsTr("From previous cut")
                                         enabled: App.ffmpegAvailable
-                                        onClicked: App.useLastFrameOfPreviousScene(root.selected)
+                                        onClicked: root.cutIndex === 0 ? App.useLastFrameOfPreviousScene(root.selected)
+                                                                      : App.useLastFrameOfPreviousCut(root.selected, root.cut ? root.cut.id : "")
                                     }
                                     AppButton { compact: true; text: qsTr("Import…"); onClicked: { frameDialog.which = modelData.which; frameDialog.open() } }
                                 }
@@ -644,29 +921,84 @@ Item {
                             wrapMode: Text.WordWrap
                             color: Theme.textFaint
                             font.pixelSize: Theme.fontSmall
-                            text: qsTr("Pin where the shot starts and ends for continuity between scenes. Grab frames from any take with the buttons under the player.")
+                            text: qsTr("Pin where this cut starts and ends, for continuity between cuts and scenes. Grab frames from any take with the buttons under the player.")
                         }
                     }
 
-                    RowLayout {
-                        AppButton {
-                            text: qsTr("Preview prompt")
-                            onClicked: root.previewPrompt()
-                        }
-                        AppButton {
-                            kind: "primary"; glyph: "✦"; text: qsTr("Generate take")
-                            onClicked: App.generateTake(root.selected, "", "")
-                        }
-                        Text {
-                            Layout.leftMargin: 8
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                            text: qsTr("Results appear under Takes when ready. Track progress in Jobs (Ctrl+J).")
-                            color: Theme.textFaint; font.pixelSize: Theme.fontSmall
-                        }
-                    }
                 }
             }
+        }
+
+        // ---- generation: pinned under the editor so it is always in reach
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: genBar.implicitHeight + 2 * Theme.pad
+            color: Theme.panel
+            Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.border }
+            ColumnLayout {
+                id: genBar
+                anchors.fill: parent
+                anchors.leftMargin: 24
+                anchors.rightMargin: 24
+                anchors.topMargin: Theme.pad
+                anchors.bottomMargin: Theme.pad
+                spacing: 8
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.pad
+                ModelPicker {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignBottom
+                    label: qsTr("Video model")
+                    capability: "video"
+                    capabilities: ["video", "motionRef"]
+                    value: root.scene ? (root.scene.model || "") : ""
+                    onPicked: (k) => root.update({ model: k })
+                }
+                DurationSlider {
+                    Layout.preferredWidth: 220
+                    Layout.minimumWidth: 160
+                    Layout.alignment: Qt.AlignBottom
+                    model: root.scene && root.scene.model ? root.scene.model : App.defaultModel("video")
+                    // Per cut, falling back to the scene's length.
+                    value: root.cutParams.duration || (root.scene && root.scene.params ? (root.scene.params.duration || 8) : 8)
+                    onMoved: (s) => root.updateCut({ params: Object.assign({}, root.cutParams, { duration: s }) })
+                }
+                ColumnLayout {
+                    Layout.alignment: Qt.AlignBottom
+                    spacing: 4
+                    Text { text: qsTr("Resolution"); color: Theme.textDim; font.pixelSize: Theme.fontSmall }
+                    ComboBox {
+                        readonly property var opts: ["720p", "1080p"]
+                        model: opts
+                        currentIndex: Math.max(0, opts.indexOf(root.scene && root.scene.params ? (root.scene.params.resolution || "720p") : "720p"))
+                        onActivated: (i) => root.update({ params: Object.assign({}, root.scene.params || {}, { resolution: opts[i] }) })
+                    }
+                }
+              }
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.pad
+                Text {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: qsTr("Results appear under the cut's takes. Progress in Jobs (Ctrl+J).")
+                    color: Theme.textFaint; font.pixelSize: Theme.fontSmall
+                }
+                AppButton {
+                    Layout.alignment: Qt.AlignBottom
+                    text: qsTr("Preview prompt")
+                    onClicked: root.previewPrompt()
+                }
+                AppButton {
+                    Layout.alignment: Qt.AlignBottom
+                    kind: "primary"; glyph: "✦"
+                    text: root.cuts.length > 1 ? qsTr("Generate take for cut %1").arg(root.cutIndex + 1) : qsTr("Generate take")
+                    onClicked: App.generateTake(root.selected, "", "", root.cut ? root.cut.id : "")
+                }
+              }
+            }
+        }
         }
 
         Loader {

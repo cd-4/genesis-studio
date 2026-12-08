@@ -21,7 +21,7 @@ Rectangle {
     }
     FolderDialog {
         id: openFolder
-        title: qsTr("Open a Genesis Video project folder")
+        title: qsTr("Open a Genesis Studio project folder")
         onAccepted: App.openProject(selectedFolder)
     }
 
@@ -36,7 +36,7 @@ Rectangle {
             spacing: 14
 
             Image { source: "qrc:/qt/qml/Director/resources/icons/director.svg"; sourceSize.width: 72; sourceSize.height: 72 }
-            Text { text: "Genesis Video"; color: Theme.text; font.pixelSize: 40; font.weight: Font.Black }
+            Text { text: "Genesis Studio"; color: Theme.text; font.pixelSize: 40; font.weight: Font.Black }
             Text {
                 text: qsTr("Make films with generative AI. Define the vibe, design your characters and locations once, and every scene prompt is assembled for you with the right reference sheets.")
                 color: Theme.textDim
@@ -165,7 +165,7 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottomMargin: 16
-        text: qsTr("Open source · MIT · github.com/cd-4/director")
+        text: qsTr("Open source · MIT · github.com/cd-4/genesis-studio")
         color: Theme.textFaint
         font.pixelSize: Theme.fontSmall
     }

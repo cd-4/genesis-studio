@@ -3,20 +3,20 @@
   <id>io.github.cd_4.Director</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
-  <name>Genesis Video</name>
+  <name>Genesis Studio</name>
   <summary>AI-forward video editor</summary>
   <description>
     <p>
-      Genesis Video is a desktop video editor designed for generative AI. Define the vibe of your film,
+      Genesis Studio is a desktop video editor designed for generative AI. Define the vibe of your film,
       design characters with style sheets and outfit variants, describe locations, and write scenes:
-      Genesis Video assembles each prompt with the right reference images and sends it to the image, video
+      Genesis Studio assembles each prompt with the right reference images and sends it to the image, video
       and voice models you choose. Grayboxing lets you mask regions of a take and send it back to a
       video-edit model.
     </p>
   </description>
   <launchable type="desktop-id">io.github.cd_4.Director.desktop</launchable>
-  <url type="homepage">https://github.com/cd-4/director</url>
-  <url type="bugtracker">https://github.com/cd-4/director/issues</url>
+  <url type="homepage">https://github.com/cd-4/genesis-studio</url>
+  <url type="bugtracker">https://github.com/cd-4/genesis-studio/issues</url>
   <developer id="io.github.cd_4">
     <name>cd-4</name>
   </developer>

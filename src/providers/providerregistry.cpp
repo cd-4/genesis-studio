@@ -32,7 +32,7 @@ ProviderRegistry::ProviderRegistry(QNetworkAccessManager *nam, SecretStore *secr
     artlist.url = QStringLiteral("https://mcp.artlist.io/mcp");
     artlist.description = tr("Artlist's AI image, video and voiceover generation through its hosted MCP server. "
                              "Sign in with your Artlist account; generations use your Artlist credits.");
-    artlist.clientMetadataUrl = QStringLiteral("https://cd-4.github.io/director/oauth/client-metadata.json");
+    artlist.clientMetadataUrl = QStringLiteral("https://cd-4.github.io/genesis-studio/oauth/client-metadata.json");
     artlist.builtIn = true;
     add(new McpProvider(artlist, nam, secrets, this));
     add(new MockProvider(nam, secrets, media, this));
@@ -60,7 +60,7 @@ void ProviderRegistry::load(const QString &configPath)
     for (const auto &v : cfg.value(QStringLiteral("mcpServers")).toArray()) {
         auto c = McpProvider::Config::fromJson(v.toObject());
         if (c.clientMetadataUrl.isEmpty())
-            c.clientMetadataUrl = QStringLiteral("https://cd-4.github.io/director/oauth/client-metadata.json");
+            c.clientMetadataUrl = QStringLiteral("https://cd-4.github.io/genesis-studio/oauth/client-metadata.json");
         if (!c.id.isEmpty() && !c.url.isEmpty() && !provider(c.id))
             add(new McpProvider(c, m_nam, m_secrets, this));
     }
@@ -150,7 +150,10 @@ ModelInfo ProviderRegistry::model(const QString &key) const
 QString ProviderRegistry::suggest(const QString &capability) const
 {
     QString fallback;
+    bool anyReal = false;
     for (auto *p : m_providers) {
+        if (p->id() != QLatin1String("mock") && p->ready())
+            anyReal = true;
         for (const auto &m : p->models()) {
             if (!m.has(capability))
                 continue;
@@ -160,7 +163,9 @@ QString ProviderRegistry::suggest(const QString &capability) const
                 fallback = m.key();
         }
     }
-    return fallback;
+    // The mock (which fakes results) is only a stand-in before any provider is connected: once
+    // one is, a capability none of them offers has no default rather than a fake one.
+    return anyReal ? QString() : fallback;
 }
 
 bool ProviderRegistry::addCustomProvider(const OpenAICompatProvider::Config &config)
@@ -213,7 +218,7 @@ bool ProviderRegistry::addMcpServer(const McpProvider::Config &config)
     if (provider(c.id))
         return false;
     if (c.clientMetadataUrl.isEmpty())
-        c.clientMetadataUrl = QStringLiteral("https://cd-4.github.io/director/oauth/client-metadata.json");
+        c.clientMetadataUrl = QStringLiteral("https://cd-4.github.io/genesis-studio/oauth/client-metadata.json");
     add(new McpProvider(c, m_nam, m_secrets, this));
     save();
     emit changed();

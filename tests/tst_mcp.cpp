@@ -318,6 +318,42 @@ private slots:
         QVERIFY(!et.contains(QStringLiteral("width"))); // Runware rejects a size when extending
         QVERIFY(et.value(QStringLiteral("inputs")).toObject().contains(QStringLiteral("video")));
 
+        // Kling O1 video edit: the input sets size and length, and the sound is kept.
+        Job edit;
+        edit.model = QStringLiteral("klingai:kling@o1-standard");
+        edit.request = {{QStringLiteral("capability"), QStringLiteral("videoEdit")}, {QStringLiteral("prompt"), QStringLiteral("bare feet")},
+                        {QStringLiteral("refVideo"), img}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("duration"), 4}}}};
+        const auto vet = p.buildTask(&edit, QStringLiteral("u6"));
+        QCOMPARE(vet.value(QStringLiteral("taskType")).toString(), QStringLiteral("videoInference"));
+        QVERIFY(!vet.contains(QStringLiteral("duration")));
+        QVERIFY(!vet.contains(QStringLiteral("width")));
+        QVERIFY(vet.value(QStringLiteral("inputs")).toObject().contains(QStringLiteral("video")));
+        QVERIFY(vet.value(QStringLiteral("providerSettings")).toObject().value(QStringLiteral("klingai")).toObject()
+                    .value(QStringLiteral("keepOriginalSound")).toBool());
+
+        // Seedance 2.5 edits in place: the clip as inputs.video, operation "edit", the source's
+        // length ("auto"), and a prompt addressing it as @Video1.
+        Job seedEdit;
+        seedEdit.model = QStringLiteral("bytedance:seedance@2.5");
+        seedEdit.request = {{QStringLiteral("capability"), QStringLiteral("videoEdit")},
+                            {QStringLiteral("prompt"), QStringLiteral("Edit the attached video. Gray marks the change.")},
+                            {QStringLiteral("refVideo"), img}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("duration"), 2}}}};
+        const auto st = p.buildTask(&seedEdit, QStringLiteral("u7"));
+        const auto sin = st.value(QStringLiteral("inputs")).toObject();
+        QVERIFY(sin.contains(QStringLiteral("video")));
+        QVERIFY(!sin.contains(QStringLiteral("referenceVideos")));
+        QVERIFY(!st.contains(QStringLiteral("width")));
+        QCOMPARE(st.value(QStringLiteral("resolution")).toString(), QStringLiteral("720p"));
+        QCOMPARE(st.value(QStringLiteral("duration")).toString(), QStringLiteral("auto"));
+        QCOMPARE(st.value(QStringLiteral("settings")).toObject().value(QStringLiteral("operation")).toString(), QStringLiteral("edit"));
+        QCOMPARE(st.value(QStringLiteral("positivePrompt")).toString(), QStringLiteral("Edit @Video1: Gray marks the change."));
+
+        // Seedance 2.0 has no edit mode, so it is not offered for edits.
+        QVERIFY(!p.models().isEmpty());
+        for (const ModelInfo &m : p.models())
+            if (m.id == QLatin1String("bytedance:seedance@2.0"))
+                QVERIFY(!m.caps.contains(Cap::VideoEdit));
+
         // An unsupported-size error (as Runware sends it) picks the closest supported size.
         const QString err = QStringLiteral("Unsupported use of width/height parameters. Supported values are: '512x512', '1024x1024', "
                                            "'2048x2048', '632x424', '1264x848', '600x448', '1200x896', '448x600', '896x1200', "

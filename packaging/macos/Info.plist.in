@@ -15,7 +15,7 @@
     <key>CFBundleName</key>
     <string>${MACOSX_BUNDLE_BUNDLE_NAME}</string>
     <key>CFBundleDisplayName</key>
-    <string>Genesis Video</string>
+    <string>Genesis Studio</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -31,8 +31,8 @@
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSCameraUsageDescription</key>
-    <string>Genesis Video records performance reference videos with your camera.</string>
+    <string>Genesis Studio records performance reference videos with your camera.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Genesis Video records your voice for dictation and performance videos.</string>
+    <string>Genesis Studio records your voice for dictation and performance videos.</string>
 </dict>
 </plist>
