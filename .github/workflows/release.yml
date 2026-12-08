@@ -20,9 +20,9 @@ concurrency:
 
 env:
   QT_VERSION: "6.8.3"
-  # LGPL builds of ffmpeg/ffprobe bundled next to the app (Linux and Windows).
-  FFMPEG_LINUX: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-linux64-lgpl-7.1.tar.xz
-  FFMPEG_WINDOWS: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-lgpl-7.1.zip
+  # LGPL builds of ffmpeg/ffprobe bundled next to the app (Linux and Windows), from BtbN/FFmpeg-Builds.
+  # The newest release branch is picked at build time: old branches are removed from there.
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
   version:
@@ -63,7 +63,10 @@ jobs:
           DESTDIR=$PWD/AppDir cmake --install build
       - name: Bundle ffmpeg
         run: |
-          curl -L -o ffmpeg.tar.xz "$FFMPEG_LINUX"
+          asset=$(gh release view latest -R BtbN/FFmpeg-Builds --json assets -q '.assets[].name' \
+                  | grep -E '^ffmpeg-n[0-9.]+-latest-linux64-lgpl-[0-9.]+\.tar\.xz$' | sort -V | tail -1)
+          echo "Bundling $asset"
+          gh release download latest -R BtbN/FFmpeg-Builds -p "$asset" -O ffmpeg.tar.xz
           mkdir ffmpeg && tar -xf ffmpeg.tar.xz -C ffmpeg --strip-components=1
           cp ffmpeg/bin/ffmpeg ffmpeg/bin/ffprobe AppDir/usr/bin/
           mkdir -p AppDir/usr/share/licenses/ffmpeg && cp ffmpeg/LICENSE.txt AppDir/usr/share/licenses/ffmpeg/ || true
@@ -134,7 +137,12 @@ jobs:
           New-Item -ItemType Directory -Force dist/GenesisStudio | Out-Null
           Copy-Item build/GenesisStudio.exe dist/GenesisStudio/
           windeployqt --release --qmldir qml dist/GenesisStudio/GenesisStudio.exe
-          Invoke-WebRequest $env:FFMPEG_WINDOWS -OutFile ffmpeg.zip
+          $asset = gh release view latest -R BtbN/FFmpeg-Builds --json assets -q '.assets[].name' |
+            Where-Object { $_ -match '^ffmpeg-n[0-9.]+-latest-win64-lgpl-[0-9.]+\.zip$' } |
+            Sort-Object { [version](($_ -replace '^ffmpeg-n([0-9.]+)-.*$', '$1') + '.0') } | Select-Object -Last 1
+          if (-not $asset) { throw "No ffmpeg build found" }
+          Write-Host "Bundling $asset"
+          gh release download latest -R BtbN/FFmpeg-Builds -p $asset -O ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg
           $bin = Get-ChildItem -Recurse ffmpeg -Filter ffmpeg.exe | Select-Object -First 1
           Copy-Item (Join-Path $bin.DirectoryName "ffmpeg.exe") dist/GenesisStudio/
