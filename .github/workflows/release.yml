@@ -1,14 +1,22 @@
 name: Release
 
-# Builds installable packages for Linux (AppImage), macOS (.dmg) and Windows (.zip) when a
-# version tag is pushed, and attaches them to a draft GitHub release.
+# Builds installable packages for Linux (AppImage), macOS (.dmg) and Windows (.zip) and
+# publishes them as a GitHub release:
+#   - every push to main: release v<version>-build.<run number> (version from CMakeLists.txt)
+#   - a pushed v* tag: release named after the tag
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# A newer push to the same branch supersedes a build still running.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   QT_VERSION: "6.8.3"
@@ -17,10 +25,28 @@ env:
   FFMPEG_WINDOWS: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-lgpl-7.1.zip
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            version=$(sed -n 's/^ *VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt | head -1)
+            tag="v${version}-build.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release $tag"
+
   linux:
+    needs: version
     runs-on: ubuntu-22.04 # older glibc = wider AppImage compatibility
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
@@ -52,16 +78,17 @@ jobs:
           ./linuxdeploy --appdir AppDir --plugin qt --output appimage \
             --desktop-file AppDir/usr/share/applications/io.github.cd_4.Director.desktop \
             --icon-file packaging/linux/io.github.cd_4.Director.png
-          mv Genesis*.AppImage GenesisStudio-${{ github.ref_name }}-linux-x86_64.AppImage
+          mv Genesis*.AppImage GenesisStudio-${{ needs.version.outputs.tag }}-linux-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: GenesisStudio-*.AppImage
 
   macos:
-    runs-on: macos-14
+    needs: version
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
@@ -78,16 +105,17 @@ jobs:
           macdeployqt build/GenesisStudio.app -qmldir=qml -always-overwrite
           # Ad-hoc signature so the bundle runs; set up a Developer ID + notarization for public releases.
           codesign --force --deep --sign - build/GenesisStudio.app
-          hdiutil create -volname "Genesis Studio" -srcfolder build/GenesisStudio.app -ov -format UDZO GenesisStudio-${{ github.ref_name }}-macos.dmg
+          hdiutil create -volname "Genesis Studio" -srcfolder build/GenesisStudio.app -ov -format UDZO GenesisStudio-${{ needs.version.outputs.tag }}-macos.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: macos
           path: GenesisStudio-*.dmg
 
   windows:
+    needs: version
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
@@ -112,16 +140,15 @@ jobs:
           Copy-Item (Join-Path $bin.DirectoryName "ffmpeg.exe") dist/GenesisStudio/
           Copy-Item (Join-Path $bin.DirectoryName "ffprobe.exe") dist/GenesisStudio/
           Copy-Item LICENSE dist/GenesisStudio/LICENSE.txt
-          Compress-Archive dist/GenesisStudio "GenesisStudio-${{ github.ref_name }}-windows-x64.zip"
+          Compress-Archive dist/GenesisStudio "GenesisStudio-${{ needs.version.outputs.tag }}-windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: GenesisStudio-*.zip
 
   publish:
-    needs: [linux, macos, windows]
+    needs: [version, linux, macos, windows]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -129,5 +156,9 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: Genesis Studio ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          make_latest: true
           files: dist/*
