@@ -130,6 +130,18 @@ Director::Director(const QString &configDir, QObject *parent)
     connect(m_secrets, &SecretStore::error, this, [this](const QString &m) { emit toast(m, QStringLiteral("error")); });
     m_secrets->load(m_registry->keyNames());
 
+    // Balances: shortly after start, every 10 minutes, and a little after jobs finish or keys change.
+    m_balanceTimer = new QTimer(this);
+    m_balanceTimer->setInterval(10 * 60 * 1000);
+    connect(m_balanceTimer, &QTimer::timeout, this, &Director::refreshBalances);
+    m_balanceTimer->start();
+    m_balanceSoon = new QTimer(this);
+    m_balanceSoon->setSingleShot(true);
+    m_balanceSoon->setInterval(4000);
+    connect(m_balanceSoon, &QTimer::timeout, this, &Director::refreshBalances);
+    connect(this, &Director::providersChanged, m_balanceSoon, qOverload<>(&QTimer::start));
+    connect(m_jobs, &JobQueue::jobFinished, m_balanceSoon, qOverload<>(&QTimer::start));
+
     m_chat->setTools(chatTools());
     m_chat->setToolsProvider([this] {
         QJsonArray tools = chatTools();
@@ -925,9 +937,118 @@ QString Director::appendHistory(QJsonObject &obj, const QString &srcAbs, const Q
     return rel;
 }
 
+QVariantList Director::balances() const
+{
+    QSettings settings;
+    QVariantList out;
+    for (Provider *p : m_registry->providers()) {
+        if (p->id() == QLatin1String("mock") || !p->needsKey() || !p->ready())
+            continue;
+        QVariantMap m{{QStringLiteral("id"), p->id()},
+                      {QStringLiteral("name"), p->name()},
+                      {QStringLiteral("supported"), p->reportsBalance()},
+                      {QStringLiteral("uses"), settings.value(QStringLiteral("providerUsage/") + p->id(), 0).toInt()},
+                      {QStringLiteral("loading"), m_balanceLoading.contains(p->id())}};
+        const auto b = m_balances.value(p->id());
+        for (auto it = b.begin(); it != b.end(); ++it)
+            m.insert(it.key(), it.value().toVariant());
+        out << m;
+    }
+    // Most used first; services that report a balance before those that cannot.
+    std::stable_sort(out.begin(), out.end(), [](const QVariant &a, const QVariant &b) {
+        const auto x = a.toMap(), y = b.toMap();
+        if (x.value(QStringLiteral("uses")).toInt() != y.value(QStringLiteral("uses")).toInt())
+            return x.value(QStringLiteral("uses")).toInt() > y.value(QStringLiteral("uses")).toInt();
+        return x.value(QStringLiteral("supported")).toBool() && !y.value(QStringLiteral("supported")).toBool();
+    });
+    return out;
+}
+
+void Director::refreshBalances()
+{
+    for (Provider *p : m_registry->providers()) {
+        if (!p->reportsBalance() || !p->ready() || m_balanceLoading.contains(p->id()))
+            continue;
+        const QString id = p->id();
+        m_balanceLoading.insert(id);
+        QPointer<Director> self(this);
+        p->fetchBalance([self, id](const QJsonObject &result) {
+            if (!self)
+                return;
+            self->m_balanceLoading.remove(id);
+            QJsonObject r = result;
+            r.insert(QStringLiteral("updated"), QDateTime::currentDateTime().toString(Qt::ISODate));
+            // Keep the last good balance if a refresh fails.
+            if (r.contains(QStringLiteral("error")) && self->m_balances.value(id).contains(QStringLiteral("text"))) {
+                QJsonObject kept = self->m_balances.value(id);
+                kept.insert(QStringLiteral("error"), r.value(QStringLiteral("error")));
+                r = kept;
+            }
+            self->m_balances.insert(id, r);
+            emit self->balancesChanged();
+        });
+    }
+    emit balancesChanged();
+}
+
+QVariantMap Director::revealJob(const QString &jobId)
+{
+    Job *job = m_jobs->job(jobId);
+    if (!job || !m_project->isOpen())
+        return {};
+    const auto t = job->target;
+    const QString type = t.value(QStringLiteral("type")).toString();
+    const QString scene = t.value(QStringLiteral("scene")).toString();
+
+    if (type == QLatin1String("characterSheet") || type == QLatin1String("outfitSheet")) {
+        const QString c = t.value(QStringLiteral("character")).toString();
+        if (m_project->character(c).isEmpty())
+            return {};
+        return {{QStringLiteral("section"), QStringLiteral("characters")}, {QStringLiteral("character"), c}};
+    }
+    if (type == QLatin1String("locationRef")) {
+        const QString l = t.value(QStringLiteral("location")).toString();
+        if (m_project->location(l).isEmpty())
+            return {};
+        return {{QStringLiteral("section"), QStringLiteral("locations")}, {QStringLiteral("location"), l}};
+    }
+    if (scene.isEmpty() || m_project->scene(scene).isEmpty())
+        return {};
+    QVariantMap out{{QStringLiteral("section"), QStringLiteral("scenes")}, {QStringLiteral("scene"), scene}};
+    setCurrentScene(scene);
+
+    if (type == QLatin1String("editSection")) {
+        const QString edit = t.value(QStringLiteral("edit")).toString();
+        if (!m_project->edit(scene, edit).isEmpty())
+            out.insert(QStringLiteral("edit"), edit);
+        return out;
+    }
+    if (type == QLatin1String("take")) {
+        // The take this job made, else (still running) the cut it is for.
+        QString take;
+        for (const auto &v : m_project->scene(scene).value(QStringLiteral("takes")).toArray())
+            if (v.toObject().value(QStringLiteral("jobId")).toString() == jobId)
+                take = v.toObject().value(QStringLiteral("id")).toString();
+        if (!take.isEmpty()) {
+            chooseTake(scene, take, true);
+            out.insert(QStringLiteral("take"), take);
+        } else if (const QString cut = t.value(QStringLiteral("cut")).toString(); !cut.isEmpty()
+                   && !SceneCuts::find(SceneCuts::materialize(m_project->scene(scene)), cut).isEmpty()) {
+            selectCut(scene, cut);
+        }
+    }
+    return out;
+}
+
 void Director::onJobFinished(Job *job)
 {
     emit jobCompleted(job->id, job->status() == Job::Status::Succeeded);
+    if (job->status() == Job::Status::Succeeded && !job->provider.isEmpty()) {
+        // Counts which services are used most, for the balance meter.
+        QSettings settings;
+        const QString key = QStringLiteral("providerUsage/") + job->provider;
+        settings.setValue(key, settings.value(key, 0).toInt() + 1);
+    }
     if (job->status() == Job::Status::Failed) {
         emit toast(tr("%1 failed: %2").arg(job->label, job->error()), QStringLiteral("error"));
         return;
@@ -1612,6 +1733,82 @@ QString Director::addCut(const QString &scene, const QString &afterCut)
     s.insert(QStringLiteral("selectedTake"), QString());
     m_project->setStepLabel(tr("Add cut"));
     m_project->saveScene(s);
+    return id;
+}
+
+QString Director::takeToCut(const QString &scene, const QString &take)
+{
+    auto s = SceneCuts::materialize(m_project->scene(scene));
+    auto t = m_project->take(scene, take);
+    if (s.isEmpty() || t.isEmpty())
+        return {};
+    const QString from = SceneCuts::of(s, t);
+    const QJsonObject fromCut = SceneCuts::find(s, from);
+    // The cut's other takes, newest last.
+    QStringList others;
+    for (const auto &v : s.value(QStringLiteral("takes")).toArray()) {
+        const auto o = v.toObject();
+        if (o.value(QStringLiteral("id")).toString() != take && SceneCuts::of(s, o) == from)
+            others << o.value(QStringLiteral("id")).toString();
+    }
+    if (others.isEmpty()) {
+        setError(tr("%1 is the only take of its cut, so it already plays as its own cut.").arg(take));
+        return {};
+    }
+
+    QJsonArray cuts = s.value(QStringLiteral("cuts")).toArray();
+    const int at = SceneCuts::indexOf(cuts, from);
+    const QString id = SceneCuts::newId(cuts);
+    const QString base = fromCut.value(QStringLiteral("title")).toString();
+    QJsonObject params;
+    if (const auto d = fromCut.value(QStringLiteral("params")).toObject().value(QStringLiteral("duration")); !d.isUndefined())
+        params.insert(QStringLiteral("duration"), d);
+    cuts.insert(at + 1, QJsonObject{{QStringLiteral("id"), id},
+                                    {QStringLiteral("title"), base.isEmpty() ? QString() : tr("%1 (%2)").arg(base, take)},
+                                    {QStringLiteral("description"), fromCut.value(QStringLiteral("description"))},
+                                    {QStringLiteral("params"), params},
+                                    {QStringLiteral("selectedTake"), take}});
+    s.insert(QStringLiteral("cuts"), cuts);
+    // The old cut keeps its pick, or takes its newest remaining take if this one was it.
+    if (fromCut.value(QStringLiteral("selectedTake")).toString() == take)
+        s = SceneCuts::choose(s, from, others.last());
+    const QString fromPick = SceneCuts::find(s, from).value(QStringLiteral("selectedTake")).toString();
+
+    // A hand-edited sequence: the take's clips now belong to the new cut; make sure both cuts play.
+    QJsonArray clips = s.value(QStringLiteral("clips")).toArray();
+    if (!clips.isEmpty()) {
+        int lastOfFrom = -1, firstOfTake = -1;
+        bool fromHasClip = false;
+        for (int i = 0; i < clips.size(); ++i) {
+            const QString ct = clips[i].toObject().value(QStringLiteral("take")).toString();
+            if (ct == take) {
+                if (firstOfTake < 0)
+                    firstOfTake = i;
+            } else if (SceneCuts::of(s, m_project->take(scene, ct)) == from) {
+                lastOfFrom = i;
+                fromHasClip = true;
+            }
+        }
+        const auto clipOf = [&](const QString &tk) {
+            const auto o = m_project->take(scene, tk);
+            return Cut::makeClip(tk, o.value(QStringLiteral("in")).toDouble(0), o.value(QStringLiteral("out")).toDouble(-1));
+        };
+        if (firstOfTake < 0) {
+            clips.insert(lastOfFrom < 0 ? clips.size() : lastOfFrom + 1, clipOf(take));
+        } else if (!fromHasClip && !fromPick.isEmpty()) {
+            clips.insert(firstOfTake, clipOf(fromPick));
+        }
+        s.insert(QStringLiteral("clips"), clips);
+    }
+    s.insert(QStringLiteral("currentCut"), id);
+    s.insert(QStringLiteral("selectedTake"), take);
+
+    m_project->endStep();
+    m_project->setStepLabel(tr("Make %1 its own cut").arg(take));
+    m_project->saveScene(s);
+    t.insert(QStringLiteral("cut"), id);
+    m_project->saveTake(scene, t);
+    m_project->endStep();
     return id;
 }
 

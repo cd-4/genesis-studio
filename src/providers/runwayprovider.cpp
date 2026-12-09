@@ -138,4 +138,21 @@ void RunwayProvider::poll(Job *job)
     });
 }
 
+// Balance: the organization's credits (1 credit = $0.01).
+void RunwayProvider::fetchBalance(BalanceCallback done)
+{
+    net::onFinished(getReq(QUrl(kBase + QStringLiteral("/organization")), headers(), 30000), this, [done](const net::Response &r) {
+        const auto o = r.json();
+        if (!r.ok() || !o.contains(QStringLiteral("creditBalance"))) {
+            done({{QStringLiteral("error"), r.errorMessage()}});
+            return;
+        }
+        const qint64 credits = o.value(QStringLiteral("creditBalance")).toInteger();
+        done({{QStringLiteral("text"), tr("%L1 credits").arg(credits)},
+              {QStringLiteral("amount"), double(credits)},
+              {QStringLiteral("low"), credits < 200},
+              {QStringLiteral("detail"), tr("about $%1").arg(credits / 100.0, 0, 'f', 2)}});
+    });
+}
+
 } // namespace director

@@ -66,6 +66,12 @@ public:
     // Chat, if supported. Messages and tools use the OpenAI chat format.
     virtual ChatStream *chat(const QString &model, const QJsonArray &messages, const QJsonArray &tools);
 
+    // Account balance, if the service reports one to a normal API key. `done` gets
+    // {text: "$12.34", detail: "...", amount: 12.34, low: bool} or {error: "..."}.
+    using BalanceCallback = std::function<void(const QJsonObject &)>;
+    virtual bool reportsBalance() const { return false; }
+    virtual void fetchBalance(BalanceCallback done) { done({{QStringLiteral("error"), QStringLiteral("not supported")}}); }
+
     // Extra provider info for the UI (e.g. ElevenLabs voices).
     virtual QJsonArray voices() const { return {}; }
     virtual void refreshVoices() {}

@@ -78,6 +78,7 @@ set(DIRECTOR_QML
     components/WarningList.qml
     components/PromptPreview.qml
     components/Toast.qml
+    components/UsageMeter.qml
     views/WelcomeView.qml
     views/VibeView.qml
     views/CharactersView.qml

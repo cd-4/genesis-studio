@@ -69,6 +69,10 @@ Providers change their APIs often. If something breaks, check the official docs 
   - Images: `imageInference` with `inputs.referenceImages` (Nano Banana 2 and Pro, Seedream, FLUX.2).
   - Video: `videoInference` with `deliveryMethod: "async"`, then poll `getResponse`. First and last
     frames go in `inputs.frameImages`, and extend goes in `inputs.video` (Veo 3.1, Seedance, Kling).
+    Reference sheets go in `inputs.referenceImages`, which most models do not allow together with
+    frames (frames win). Kling 3 Pro (`klingai:kling-video@3-pro`) only accepts reference images for
+    motion control, so it gets no sheets. Kling 3 Omni Pro (`klingai:kling-video@o3-pro`) takes up to 7,
+    or 6 plus one first frame.
   - Speech: `audioInference` with `speech: {text, voice}`.
 - **ElevenLabs**
   - Voice: `/v1/text-to-speech/{voice_id}`.

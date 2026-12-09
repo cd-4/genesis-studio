@@ -18,6 +18,8 @@ public:
     QString description() const override;
     QString keyUrl() const override { return QStringLiteral("https://dev.runwayml.com"); }
     QList<ModelInfo> builtInModels() const override;
+    bool reportsBalance() const override { return true; }
+    void fetchBalance(BalanceCallback done) override;
 
     void start(Job *job) override;
     void resume(Job *job) override;

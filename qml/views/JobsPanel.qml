@@ -8,6 +8,7 @@ Rectangle {
     id: root
     color: Theme.panel
     signal closeRequested()
+    signal revealRequested(string jobId) // double-click: show what the job made
 
     Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.border }
 
@@ -36,7 +37,15 @@ Rectangle {
                 width: ListView.view.width
                 height: row.implicitHeight + 12
                 radius: Theme.radius
-                color: Theme.raised
+                color: rowHover.hovered ? Theme.hover : Theme.raised
+                HoverHandler { id: rowHover }
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onDoubleTapped: root.revealRequested(job.modelData.id)
+                }
+                ToolTip.visible: rowHover.hovered
+                ToolTip.delay: 900
+                ToolTip.text: qsTr("Double-click to show the result")
                 RowLayout {
                     id: row
                     anchors.fill: parent

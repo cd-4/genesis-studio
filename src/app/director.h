@@ -4,6 +4,9 @@
 #include <QJsonObject>
 #include <QElapsedTimer>
 #include <QObject>
+#include <QHash>
+#include <QSet>
+#include <QTimer>
 #include <QPointer>
 #include <QHash>
 #include <QPair>
@@ -59,6 +62,9 @@ class Director : public QObject
     Q_PROPERTY(int activeJobs READ activeJobs NOTIFY jobsChanged)
 
     Q_PROPERTY(QVariantList providers READ providers NOTIFY providersChanged)
+    // Balances of the linked services, most used first: {id, name, supported, uses, text, detail,
+    // error, low, loading}. `text` is short ("$12.34", "4,200 credits").
+    Q_PROPERTY(QVariantList balances READ balances NOTIFY balancesChanged)
     Q_PROPERTY(QVariantList models READ models NOTIFY providersChanged)
     Q_PROPERTY(int providersRevision READ providersRevision NOTIFY providersChanged)
 
@@ -222,8 +228,17 @@ public:
                                      const QString &cut = {});
     // Shows the take and makes it the chosen take of its cut.
     Q_INVOKABLE void selectTake(const QString &scene, const QString &take);
+    QVariantList balances() const;
+    Q_INVOKABLE void refreshBalances();
+    // Brings up what a job made (or is making): selects the take, scene, character or location and
+    // returns where to show it: {section: "scenes"|"characters"|"locations", scene, take, edit,
+    // character, location}. Empty when the job's result is no longer in the project.
+    Q_INVOKABLE QVariantMap revealJob(const QString &jobId);
     // Cuts: the shots a scene is made of, each with its own takes (see SceneCuts).
     Q_INVOKABLE QString addCut(const QString &scene, const QString &afterCut = {});
+    // Moves a take out of its cut into a new cut right after it, where it is the chosen take, so
+    // two takes of one shot can both play (each with its own trim). Returns the new cut's id.
+    Q_INVOKABLE QString takeToCut(const QString &scene, const QString &take);
     Q_INVOKABLE void updateCut(const QString &scene, const QString &cut, const QVariantMap &fields);
     Q_INVOKABLE void removeCut(const QString &scene, const QString &cut);
     Q_INVOKABLE void moveCut(const QString &scene, const QString &cut, int index);
@@ -363,6 +378,7 @@ signals:
     void lastErrorChanged();
     void jobsChanged();
     void providersChanged();
+    void balancesChanged();
     void chatChanged();
     void currentSceneChanged();
     void dictationChanged();
@@ -379,6 +395,10 @@ private:
     void addRecent(const QString &path);
     QElapsedTimer m_lastRecentTouch;
     ScrollSpeed *m_scroll = nullptr;
+    QHash<QString, QJsonObject> m_balances; // provider id -> last fetchBalance result
+    QSet<QString> m_balanceLoading;
+    QTimer *m_balanceTimer = nullptr;   // periodic refresh
+    QTimer *m_balanceSoon = nullptr;    // debounced refresh after jobs and key changes
     void chooseTake(const QString &scene, const QString &take, bool show = true);
     QJsonObject sceneForCut(const QJsonObject &scene, const QString &cut) const;
     QString pathFromUrl(const QString &url) const;

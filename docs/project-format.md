@@ -31,7 +31,8 @@ My Film/
     opening/
       scene.json                  title, description, cast, location, performances,
                                   dialogue, model, params (duration, resolution…), cuts,
-                                  currentCut, clips (hand-edited sequence), selectedTake, order
+                                  currentCut, clips (hand-edited sequence), selectedTake, order,
+                                  nextTake (the next take number: numbers are never reused)
       frames/*.png                first/last frame images
       takes/
         take-001.mp4

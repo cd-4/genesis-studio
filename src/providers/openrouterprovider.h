@@ -19,6 +19,8 @@ public:
     QString keyUrl() const override { return QStringLiteral("https://openrouter.ai/keys"); }
     QList<ModelInfo> builtInModels() const override;
     void refreshModels() override;
+    bool reportsBalance() const override { return true; }
+    void fetchBalance(BalanceCallback done) override;
 
     void start(Job *job) override;
     void resume(Job *job) override;

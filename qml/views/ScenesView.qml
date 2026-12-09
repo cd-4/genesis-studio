@@ -88,6 +88,67 @@ Item {
         onAccepted: if (scene) App.removeScene(scene.slug)
     }
 
+    // From the Jobs panel: open an edit in the graybox editor, or play the take now shown.
+    property bool playPending: false
+    function reveal(edit, play) {
+        root.editing = edit
+        if (!play || edit !== "") return
+        playPending = true
+        Qt.callLater(startPending)
+    }
+    function startPending() {
+        const st = player.player.mediaStatus
+        if (playPending && (st === MediaPlayer.LoadedMedia || st === MediaPlayer.BufferedMedia || st === MediaPlayer.EndOfMedia)) {
+            playPending = false
+            player.player.play()
+        }
+    }
+    Connections {
+        target: player.player
+        function onMediaStatusChanged() { if (root.playPending) Qt.callLater(root.startPending) }
+    }
+
+    // Right-click menu of a take tile.
+    Menu {
+        id: takeMenu
+        property var take: null
+        readonly property bool alone: take !== null && root.cutTakes.length < 2
+        function openFor(t, item, pos) { take = t; popup(item, pos.x, pos.y) }
+        MenuItem {
+            text: qsTr("Choose for this cut")
+            enabled: takeMenu.take !== null && root.scene && root.scene.selectedTake !== takeMenu.take.id
+            onTriggered: App.selectTake(root.selected, takeMenu.take.id)
+        }
+        MenuItem {
+            text: qsTr("Make it its own cut")
+            enabled: !takeMenu.alone
+            ToolTip.visible: hovered
+            ToolTip.delay: 500
+            ToolTip.text: takeMenu.alone ? qsTr("It is this cut's only take, so it already plays as its own cut.")
+                                         : qsTr("Moves the take into a new cut right after this one, so both takes play (trim each as you like).")
+            onTriggered: App.takeToCut(root.selected, takeMenu.take.id)
+        }
+        MenuItem {
+            text: qsTr("Add to sequence")
+            onTriggered: App.addClip(root.selected, takeMenu.take.id)
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("Extend…")
+            onTriggered: extendDialog.openFor(takeMenu.take.id)
+        }
+        MenuItem {
+            text: qsTr("Graybox edit")
+            enabled: App.ffmpegAvailable
+            onTriggered: root.editing = App.createEdit(root.selected, takeMenu.take.id)
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: qsTr("Delete take")
+            onTriggered: App.removeTake(root.selected, takeMenu.take.id)
+        }
+    }
+
     function frameToNextScene() {
         const i = App.scenes.findIndex(s => s.slug === root.selected)
         if (i < 0 || i + 1 >= App.scenes.length) { App.toast(qsTr("This is the last scene."), "warning"); return }
@@ -590,6 +651,15 @@ Item {
                                     selected: root.scene.selectedTake === modelData.id
                                     onClicked: App.selectTake(root.selected, modelData.id)
                                     onDeleteRequested: App.removeTake(root.selected, modelData.id)
+                                    // Right-click (or long-press): more for this take.
+                                    TapHandler {
+                                        acceptedButtons: Qt.RightButton
+                                        onTapped: (point) => takeMenu.openFor(parent.modelData, parent, point.position)
+                                    }
+                                    TapHandler {
+                                        acceptedDevices: PointerDevice.TouchScreen
+                                        onLongPressed: takeMenu.openFor(parent.modelData, parent, point.position)
+                                    }
                                 }
                             }
                             Rectangle {

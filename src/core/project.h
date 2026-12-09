@@ -178,6 +178,7 @@ private:
     QMap<QString, QJsonObject> m_locations;
     QMap<QString, QJsonObject> m_performances;
     QMap<QString, QJsonObject> m_scenes;
+    int highestTakeNumber(const QString &scene) const; // highest take-N ever used in the scene
     QMap<QString, QJsonObject> m_takes; // "scene/take"
     QMap<QString, QJsonObject> m_edits; // "scene/edit"
 

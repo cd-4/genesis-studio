@@ -8,6 +8,8 @@
 #include <QHttpMultiPart>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QDateTime>
+#include <QLocale>
 #include <QUrlQuery>
 
 namespace director {
@@ -127,6 +129,27 @@ void ElevenLabsProvider::start(Job *job)
         return;
     }
     job->fail(tr("ElevenLabs cannot do \"%1\".").arg(cap));
+}
+
+// Balance: characters left in the subscription period.
+void ElevenLabsProvider::fetchBalance(BalanceCallback done)
+{
+    net::onFinished(getReq(QUrl(kBase + QStringLiteral("/v1/user/subscription")), headers(), 30000), this, [done](const net::Response &r) {
+        const auto o = r.json();
+        if (!r.ok() || !o.contains(QStringLiteral("character_limit"))) {
+            done({{QStringLiteral("error"), r.errorMessage()}});
+            return;
+        }
+        const qint64 limit = o.value(QStringLiteral("character_limit")).toInteger();
+        const qint64 left = std::max<qint64>(0, limit - o.value(QStringLiteral("character_count")).toInteger());
+        QString detail = tr("%L1 of %L2 characters left").arg(left).arg(limit);
+        if (const qint64 reset = o.value(QStringLiteral("next_character_count_reset_unix")).toInteger(); reset > 0)
+            detail += tr(", resets %1").arg(QLocale().toString(QDateTime::fromSecsSinceEpoch(reset).date(), QLocale::ShortFormat));
+        done({{QStringLiteral("text"), tr("%L1 chars").arg(left)},
+              {QStringLiteral("amount"), double(left)},
+              {QStringLiteral("low"), limit > 0 && left < limit / 10},
+              {QStringLiteral("detail"), detail}});
+    });
 }
 
 } // namespace director

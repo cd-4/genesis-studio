@@ -97,6 +97,16 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+J"; onActivated: window.jobsOpen = !window.jobsOpen }
     Shortcut { sequence: "Ctrl+E"; enabled: App.projectOpen; onActivated: window.exportFilm() }
 
+    // Jumps to what a job made: its take (playing), graybox edit, character or location.
+    function revealJob(id) {
+        const r = App.revealJob(id)
+        if (!r.section) { App.toast(qsTr("That result is no longer in the project."), "warning"); return }
+        window.section = r.section
+        if (r.section === "characters") charactersView.selected = r.character
+        else if (r.section === "locations") locationsView.selected = r.location
+        else if (r.section === "scenes") scenesView.reveal(r.edit || "", !!r.take)
+    }
+
     // The whole film: every scene's chosen cuts, trimmed, in order, as one video.
     function exportFilm() {
         if (!App.ffmpegAvailable) { App.toast(qsTr("Export needs ffmpeg."), "warning"); return }
@@ -292,51 +302,79 @@ ApplicationWindow {
             }
         }
 
-        // ------------------------------------------------------------------ main area
+        // Everything right of the sidebar: a slim top bar (balance meter), then the views and the assistant.
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
 
             Rectangle {
-                visible: !App.ffmpegAvailable
                 Layout.fillWidth: true
-                implicitHeight: 34
-                color: "#2a2414"
-                Text {
-                    anchors.centerIn: parent
-                    text: qsTr("ffmpeg was not found: video thumbnails, grayboxing and export are disabled. Install ffmpeg or set DIRECTOR_FFMPEG_DIR.")
-                    color: Theme.warning
-                    font.pixelSize: Theme.fontSmall + 1
+                implicitHeight: 40
+                color: Theme.bg
+                visible: meter.visible
+                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+                UsageMeter {
+                    id: meter
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
                 }
             }
 
-            StackLayout {
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: window.sections.findIndex(s => s.id === window.section)
-                VibeView {}
-                CharactersView {}
-                LocationsView {}
-                PerformancesView {}
-                ScenesView { id: scenesView; onOpenPreferences: prefs.open() }
-                TimelineView { onOpenScene: (slug) => window.openScene(slug) }
-            }
+                spacing: 0
 
-            JobsPanel {
-                Layout.fillWidth: true
-                Layout.preferredHeight: window.jobsOpen ? 260 : 0
-                visible: window.jobsOpen
-                onCloseRequested: window.jobsOpen = false
-            }
-        }
+                // ------------------------------------------------------------------ main area
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 0
 
-        ChatPanel {
-            visible: window.chatOpen
-            Layout.fillHeight: true
-            Layout.preferredWidth: window.width > 1500 ? 380 : 330
-            onCloseRequested: window.chatOpen = false
-            onOpenPreferences: prefs.open()
+                    Rectangle {
+                        visible: !App.ffmpegAvailable
+                        Layout.fillWidth: true
+                        implicitHeight: 34
+                        color: "#2a2414"
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("ffmpeg was not found: video thumbnails, grayboxing and export are disabled. Install ffmpeg or set DIRECTOR_FFMPEG_DIR.")
+                            color: Theme.warning
+                            font.pixelSize: Theme.fontSmall + 1
+                        }
+                    }
+
+                    StackLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        currentIndex: window.sections.findIndex(s => s.id === window.section)
+                        VibeView {}
+                        CharactersView { id: charactersView }
+                        LocationsView { id: locationsView }
+                        PerformancesView {}
+                        ScenesView { id: scenesView; onOpenPreferences: prefs.open() }
+                        TimelineView { onOpenScene: (slug) => window.openScene(slug) }
+                    }
+
+                    JobsPanel {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: window.jobsOpen ? 260 : 0
+                        visible: window.jobsOpen
+                        onCloseRequested: window.jobsOpen = false
+                        onRevealRequested: (id) => window.revealJob(id)
+                    }
+                }
+
+                ChatPanel {
+                    visible: window.chatOpen
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: window.width > 1500 ? 380 : 330
+                    onCloseRequested: window.chatOpen = false
+                    onOpenPreferences: prefs.open()
+                }
+            }
         }
     }
 

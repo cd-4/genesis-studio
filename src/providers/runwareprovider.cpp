@@ -103,8 +103,15 @@ QList<ModelInfo> RunwareProvider::builtInModels() const
         ModelInfo{id(), QStringLiteral("bytedance:seedance@2.5"), QStringLiteral("Seedance 2.5"), {Cap::Video, Cap::VideoEdit}, 9, true, imgAr, seconds(4, 30),
                   QStringLiteral("Edits keep the video's length.")}.frames(true, true),
         ModelInfo{id(), QStringLiteral("bytedance:seedance@2.0"), QStringLiteral("Seedance 2.0"), {Cap::Video}, 9, false, imgAr, {4, 5, 6, 8, 10, 12, 15}, {}}.frames(true, true),
-        ModelInfo{id(), QStringLiteral("klingai:kling-video@3-pro"), QStringLiteral("Kling 3 Pro"), {Cap::Video}, 4, false,
-                  {QStringLiteral("16:9"), QStringLiteral("1:1"), QStringLiteral("9:16")}, {5, 10}, QStringLiteral("1080p only.")},
+        // Kling 3 Pro takes reference images only for motion control (with a driving video), so
+        // character and location sheets are not sent: it works from the prompt and the frames.
+        ModelInfo{id(), QStringLiteral("klingai:kling-video@3-pro"), QStringLiteral("Kling 3 Pro"), {Cap::Video}, 0, false,
+                  {QStringLiteral("16:9"), QStringLiteral("1:1"), QStringLiteral("9:16")}, seconds(3, 15),
+                  QStringLiteral("1080p only. No reference sheets: use Kling 3 Omni Pro to keep characters on model.")}.frames(true, true),
+        // Kling 3 Omni Pro: up to 7 reference images, or 6 plus a first frame.
+        ModelInfo{id(), QStringLiteral("klingai:kling-video@o3-pro"), QStringLiteral("Kling 3 Omni Pro"), {Cap::Video}, 7, false,
+                  {QStringLiteral("16:9"), QStringLiteral("1:1"), QStringLiteral("9:16")}, seconds(3, 15),
+                  QStringLiteral("1080p only. With reference sheets, only a first frame (no last frame) is used.")}.frames(true, true),
         ModelInfo{id(), QStringLiteral("minimax:speech@2.8"), QStringLiteral("MiniMax Speech 2.8"), {Cap::Voice}, 0, false, {}, {}, {}},
     };
 }
@@ -172,11 +179,23 @@ QJsonObject RunwareProvider::buildTask(Job *job, const QString &taskUuid) const
             frames.append(QJsonObject{{QStringLiteral("image"), net::dataUri(f)}, {QStringLiteral("frame"), QStringLiteral("first")}});
         if (const QString f = params.value(QStringLiteral("lastFrame")).toString(); !f.isEmpty())
             frames.append(QJsonObject{{QStringLiteral("image"), net::dataUri(f)}, {QStringLiteral("frame"), QStringLiteral("last")}});
-        // Runware does not allow frame images and reference images together; frames win.
-        if (!frames.isEmpty())
-            inputs.insert(QStringLiteral("frameImages"), frames);
-        else if (!refs.isEmpty())
+        if (job->model == QLatin1String("klingai:kling-video@o3-pro") && !refs.isEmpty()) {
+            // Kling 3 Omni takes references and frames together: at most one frame, and then at
+            // most 6 references (7 without a frame).
+            if (frames.size() > 1)
+                frames = QJsonArray{frames.first()};
+            while (refs.size() > (frames.isEmpty() ? 7 : 6))
+                refs.removeLast();
+            if (!frames.isEmpty())
+                inputs.insert(QStringLiteral("frameImages"), frames);
             inputs.insert(QStringLiteral("referenceImages"), refs);
+        } else if (!frames.isEmpty()) {
+            // Elsewhere Runware does not allow frame images and reference images together; frames win.
+            inputs.insert(QStringLiteral("frameImages"), frames);
+        } else if (!refs.isEmpty() && job->model != QLatin1String("klingai:kling-video@3-pro")) {
+            // (Kling 3 Pro accepts reference images only for motion control.)
+            inputs.insert(QStringLiteral("referenceImages"), refs);
+        }
         if ((cap == Cap::VideoExtend || cap == Cap::VideoEdit) && !job->refVideo().isEmpty())
             inputs.insert(QStringLiteral("video"), net::dataUri(job->refVideo()));
         if (!inputs.isEmpty())
@@ -426,6 +445,31 @@ bool RunwareProvider::handle(Job *job, const QJsonObject &response)
         job->setProgress(progress >= 0 ? progress / 100.0 : -1, tr("Runware: %1").arg(status.isEmpty() ? tr("processing") : status));
     }
     return false;
+}
+
+// Balance: the accountManagement task (operation getDetails) returns the balance in USD.
+void RunwareProvider::fetchBalance(BalanceCallback done)
+{
+    const QJsonObject task{{QStringLiteral("taskType"), QStringLiteral("accountManagement")},
+                           {QStringLiteral("taskUUID"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                           {QStringLiteral("operation"), QStringLiteral("getDetails")}};
+    auto req = net::request(QUrl(kUrl), headers(), 30000);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    auto *reply = nam()->post(req, QJsonDocument(QJsonArray{task}).toJson(QJsonDocument::Compact));
+    net::onFinished(reply, this, [done](const net::Response &r) {
+        const auto d = r.json().value(QStringLiteral("data")).toArray().at(0).toObject();
+        if (!r.ok() || !d.contains(QStringLiteral("balance"))) {
+            done({{QStringLiteral("error"), r.errorMessage()}});
+            return;
+        }
+        const double balance = d.value(QStringLiteral("balance")).toDouble();
+        const double month = d.value(QStringLiteral("usage")).toObject().value(QStringLiteral("last30Days")).toObject()
+                                 .value(QStringLiteral("credits")).toDouble();
+        done({{QStringLiteral("text"), QStringLiteral("$%1").arg(balance, 0, 'f', 2)},
+              {QStringLiteral("amount"), balance},
+              {QStringLiteral("low"), balance < 2.0},
+              {QStringLiteral("detail"), month > 0 ? tr("$%1 spent in the last 30 days").arg(month, 0, 'f', 2) : QString()}});
+    });
 }
 
 } // namespace director

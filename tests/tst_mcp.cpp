@@ -6,7 +6,10 @@
 #include "mcp/mcpauth.h"
 #include "mcp/mcpclient.h"
 #include "providers/mcpprovider.h"
+#include "providers/elevenlabsprovider.h"
+#include "providers/openrouterprovider.h"
 #include "providers/runwareprovider.h"
+#include "providers/runwayprovider.h"
 #include "secrets/secretstore.h"
 
 #include <QBuffer>
@@ -100,6 +103,25 @@ struct FakeMcp
         };
     }
     QString url() const { return srv.base() + QStringLiteral("/mcp"); }
+};
+} // namespace
+
+namespace {
+// Sends every request to a local fake server instead of the real API (path kept).
+class RedirectNam : public QNetworkAccessManager
+{
+public:
+    QString base;
+protected:
+    QNetworkReply *createRequest(Operation op, const QNetworkRequest &req, QIODevice *data) override
+    {
+        QNetworkRequest r(req);
+        QUrl u(base);
+        u.setPath(req.url().path());
+        u.setQuery(req.url().query());
+        r.setUrl(u);
+        return QNetworkAccessManager::createRequest(op, r, data);
+    }
 };
 } // namespace
 
@@ -264,6 +286,69 @@ private slots:
         QVERIFY(!McpAuth::expired({{QStringLiteral("access_token"), QStringLiteral("x")}})); // no expiry known
     }
 
+    void balances()
+    {
+        qputenv("DIRECTOR_SECRETS_MEMORY", "1"); // never touch the real keychain
+        FakeServer srv;
+        QByteArray runwareBody;
+        srv.handler = [&](const QByteArray &method, const QByteArray &path, const QByteArray &, const QByteArray &body) -> FakeServer::Reply {
+            if (path == "/v1" && method == "POST") {
+                runwareBody = body;
+                return {200, "application/json", R"({"data":[{"taskType":"accountManagement","balance":12.3456,"usage":{"last30Days":{"credits":4.5,"requests":10}}}]})", {}};
+            }
+            if (path == "/v1/organization")
+                return {200, "application/json", R"({"creditBalance":1500,"tier":{"maxMonthlyCreditSpend":10000}})", {}};
+            if (path == "/v1/user/subscription")
+                return {200, "application/json", R"({"character_count":9500,"character_limit":10000,"next_character_count_reset_unix":0})", {}};
+            if (path == "/api/v1/key")
+                return {200, "application/json", R"({"data":{"limit":null,"limit_remaining":null,"usage":3.25}})", {}};
+            return {404, "text/plain", "nope", {}};
+        };
+        RedirectNam rnam;
+        rnam.base = srv.base();
+        SecretStore keys;
+        for (const char *k : {"runware", "runway", "elevenlabs", "openrouter"})
+            keys.set(QString::fromLatin1(k), QStringLiteral("test-key"));
+
+        const auto fetch = [](Provider &p) {
+            QJsonObject out;
+            bool got = false;
+            p.fetchBalance([&](const QJsonObject &r) { out = r; got = true; });
+            [&] { QTRY_VERIFY_WITH_TIMEOUT(got, 5000); }();
+            return out;
+        };
+        RunwareProvider runware(&rnam, &keys);
+        QVERIFY(runware.reportsBalance());
+        auto b = fetch(runware);
+        QCOMPARE(b.value(QStringLiteral("text")).toString(), QStringLiteral("$12.35"));
+        QVERIFY(b.value(QStringLiteral("detail")).toString().contains(QLatin1String("4.50")));
+        const auto task = QJsonDocument::fromJson(runwareBody).array().at(0).toObject();
+        QCOMPARE(task.value(QStringLiteral("taskType")).toString(), QStringLiteral("accountManagement"));
+        QCOMPARE(task.value(QStringLiteral("operation")).toString(), QStringLiteral("getDetails"));
+
+        RunwayProvider runway(&rnam, &keys);
+        b = fetch(runway);
+        QVERIFY(b.value(QStringLiteral("text")).toString().contains(QLatin1String("credits")));
+        QCOMPARE(b.value(QStringLiteral("amount")).toDouble(), 1500.0);
+
+        ElevenLabsProvider eleven(&rnam, &keys);
+        b = fetch(eleven);
+        QCOMPARE(b.value(QStringLiteral("amount")).toDouble(), 500.0);
+        QVERIFY(b.value(QStringLiteral("low")).toBool()); // under 10% left
+
+        OpenRouterProvider router(&rnam, &keys);
+        b = fetch(router);
+        QVERIFY(b.value(QStringLiteral("text")).toString().contains(QLatin1String("3.25")));
+
+        // A failing service reports an error instead of a balance.
+        srv.handler = [](const QByteArray &, const QByteArray &, const QByteArray &, const QByteArray &) {
+            return FakeServer::Reply{401, "application/json", R"({"error":"bad key"})", {}};
+        };
+        b = fetch(runway);
+        QVERIFY(b.contains(QStringLiteral("error")));
+        QVERIFY(!b.contains(QStringLiteral("text")));
+    }
+
     void runwareTasks()
     {
         RunwareProvider p(&nam, &secrets);
@@ -347,6 +432,32 @@ private slots:
         QCOMPARE(st.value(QStringLiteral("duration")).toString(), QStringLiteral("auto"));
         QCOMPARE(st.value(QStringLiteral("settings")).toObject().value(QStringLiteral("operation")).toString(), QStringLiteral("edit"));
         QCOMPARE(st.value(QStringLiteral("positivePrompt")).toString(), QStringLiteral("Edit @Video1: Gray marks the change."));
+
+        // Kling 3 Pro takes reference images only for motion control: sheets are not sent.
+        Job kling;
+        kling.model = QStringLiteral("klingai:kling-video@3-pro");
+        kling.request = {{QStringLiteral("capability"), QStringLiteral("video")}, {QStringLiteral("prompt"), QStringLiteral("ride")},
+                         {QStringLiteral("refs"), QJsonArray{img, img}}, {QStringLiteral("params"), QJsonObject{{QStringLiteral("duration"), 7}}}};
+        const auto kt = p.buildTask(&kling, QStringLiteral("u8"));
+        QVERIFY(!kt.value(QStringLiteral("inputs")).toObject().contains(QStringLiteral("referenceImages")));
+        QCOMPARE(kt.value(QStringLiteral("duration")).toInt(), 7);
+        QCOMPARE(kt.value(QStringLiteral("width")).toInt(), 1920);
+
+        // Kling 3 Omni Pro: references and one frame together, at most 6 references then.
+        Job omni;
+        omni.model = QStringLiteral("klingai:kling-video@o3-pro");
+        QJsonArray eight;
+        for (int i = 0; i < 8; ++i)
+            eight.append(img);
+        omni.request = {{QStringLiteral("capability"), QStringLiteral("video")}, {QStringLiteral("prompt"), QStringLiteral("ride")},
+                        {QStringLiteral("refs"), eight},
+                        {QStringLiteral("params"), QJsonObject{{QStringLiteral("firstFrame"), img}, {QStringLiteral("lastFrame"), img}}}};
+        const auto oin = p.buildTask(&omni, QStringLiteral("u9")).value(QStringLiteral("inputs")).toObject();
+        QCOMPARE(oin.value(QStringLiteral("referenceImages")).toArray().size(), 6);
+        QCOMPARE(oin.value(QStringLiteral("frameImages")).toArray().size(), 1);
+        omni.request.insert(QStringLiteral("params"), QJsonObject{});
+        QCOMPARE(p.buildTask(&omni, QStringLiteral("u10")).value(QStringLiteral("inputs")).toObject()
+                     .value(QStringLiteral("referenceImages")).toArray().size(), 7);
 
         // Seedance 2.0 has no edit mode, so it is not offered for edits.
         QVERIFY(!p.models().isEmpty());

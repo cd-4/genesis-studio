@@ -10,6 +10,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QTimer>
 
@@ -868,11 +869,38 @@ QJsonObject Project::take(const QString &scene, const QString &id) const
     return m_takes.value(key(scene, id));
 }
 
+int Project::highestTakeNumber(const QString &scene) const
+{
+    static const QRegularExpression re(QStringLiteral("^take-(\\d+)"));
+    int highest = 0;
+    const auto consider = [&](const QString &name) {
+        const auto m = re.match(name);
+        if (m.hasMatch())
+            highest = std::max(highest, m.captured(1).toInt());
+    };
+    const QString prefix = scene + QLatin1Char('/');
+    for (auto it = m_takes.begin(); it != m_takes.end(); ++it)
+        if (it.key().startsWith(prefix))
+            consider(it.key().mid(prefix.size()));
+    const QString takesDir = QStringLiteral("scenes/%1/takes").arg(scene);
+    for (const QString &f : QDir(abs(takesDir)).entryList(QDir::Files))
+        consider(f);
+    // Deleted takes wait in .director/trash/<step>/scenes/<scene>/takes until the undo history goes.
+    const QDir trash(abs(QStringLiteral(".director/trash")));
+    for (const QString &step : trash.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+        for (const QString &f : QDir(trash.filePath(step + QLatin1Char('/') + takesDir)).entryList(QDir::Files))
+            consider(f);
+    return highest;
+}
+
 QString Project::addTake(const QString &scene, const QString &videoAbs, QJsonObject sidecar)
 {
     if (!m_scenes.contains(scene))
         return {};
-    int n = 1;
+    // Take numbers only go up: a deleted take's number is never given to a newer take. The scene
+    // remembers the next number; older projects fall back to the highest number ever used (the
+    // takes, their files and the deleted ones waiting in the trash).
+    int n = std::max(m_scenes.value(scene).value(QStringLiteral("nextTake")).toInt(1), highestTakeNumber(scene) + 1);
     QString id;
     do {
         id = QStringLiteral("take-%1").arg(n++, 3, 10, QLatin1Char('0'));
@@ -895,8 +923,11 @@ QString Project::addTake(const QString &scene, const QString &videoAbs, QJsonObj
         : SceneCuts::current(s);
     sidecar.insert(QStringLiteral("cut"), cut);
     saveTake(scene, sidecar);
+    QJsonObject updated = s;
     if (SceneCuts::find(s, cut).value(QStringLiteral("selectedTake")).toString().isEmpty())
-        saveScene(SceneCuts::choose(s, cut, id));
+        updated = SceneCuts::choose(s, cut, id);
+    updated.insert(QStringLiteral("nextTake"), n);
+    saveScene(updated);
     return id;
 }
 

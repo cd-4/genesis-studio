@@ -17,6 +17,8 @@ public:
     QString description() const override;
     QString keyUrl() const override { return QStringLiteral("https://elevenlabs.io/app/settings/api-keys"); }
     QList<ModelInfo> builtInModels() const override;
+    bool reportsBalance() const override { return true; }
+    void fetchBalance(BalanceCallback done) override;
 
     void start(Job *job) override;
     QJsonArray voices() const override { return m_voices; }

@@ -348,7 +348,8 @@ private slots:
         QCOMPARE(m_app->sceneClips(scene).size(), 2);
 
         // Iterating: another take of the badge replaces it in the scene; the first cut keeps its take.
-        QCOMPARE(waitJob(m_app->generateTake(scene, {}, {}, badge)), Job::Status::Succeeded);
+        const QString job3 = m_app->generateTake(scene, {}, {}, badge);
+        QCOMPARE(waitJob(job3), Job::Status::Succeeded);
         auto clips = m_app->sceneClips(scene);
         QCOMPARE(clips.size(), 2);
         QCOMPARE(clips[0].toMap().value(QStringLiteral("take")).toString(), QStringLiteral("take-001"));
@@ -359,6 +360,62 @@ private slots:
         // Selecting a take of the first cut switches to that cut.
         m_app->selectTake(scene, QStringLiteral("take-001"));
         QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("currentCut")).toString(), QStringLiteral("cut-1"));
+
+        // Double-clicking a job in the Jobs panel shows its take: scene, cut and take.
+        m_app->setCurrentScene({});
+        const auto shown = m_app->revealJob(job3);
+        QCOMPARE(shown.value(QStringLiteral("section")).toString(), QStringLiteral("scenes"));
+        QCOMPARE(shown.value(QStringLiteral("take")).toString(), QStringLiteral("take-003"));
+        QCOMPARE(m_app->currentScene(), scene);
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("currentCut")).toString(), badge);
+        QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-003"));
+        QVERIFY(m_app->revealJob(QStringLiteral("no-such-job")).isEmpty());
+        m_app->selectTake(scene, QStringLiteral("take-002"));
+        m_app->selectTake(scene, QStringLiteral("take-001"));
+
+        // A take can become its own cut, right after its old one, so two takes of a shot both play.
+        {
+            m_app->project()->endStep();
+            QVERIFY(m_app->takeToCut(scene, QStringLiteral("take-001")).isEmpty()); // only take of cut 1
+            const QString own = m_app->takeToCut(scene, QStringLiteral("take-003"));
+            QVERIFY(!own.isEmpty());
+            const auto cs = m_app->sceneCuts(scene);
+            QCOMPARE(cs.size(), 3);
+            QCOMPARE(cs[1].toMap().value(QStringLiteral("id")).toString(), badge);
+            QCOMPARE(cs[2].toMap().value(QStringLiteral("id")).toString(), own);
+            QCOMPARE(cs[2].toMap().value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-003"));
+            QCOMPARE(cs[1].toMap().value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-002"));
+            QCOMPARE(m_app->project()->take(scene, QStringLiteral("take-003")).value(QStringLiteral("cut")).toString(), own);
+            QCOMPARE(m_app->project()->scene(scene).value(QStringLiteral("currentCut")).toString(), own);
+            const auto played = m_app->sceneClips(scene);
+            QCOMPARE(played.size(), 3);
+            QCOMPARE(played[1].toMap().value(QStringLiteral("take")).toString(), QStringLiteral("take-002"));
+            QCOMPARE(played[2].toMap().value(QStringLiteral("take")).toString(), QStringLiteral("take-003"));
+            // The chosen take moving out: the old cut picks its other take.
+            m_app->undo();
+            QCOMPARE(m_app->sceneCuts(scene).size(), 2);
+            QCOMPARE(m_app->project()->take(scene, QStringLiteral("take-003")).value(QStringLiteral("cut")).toString(), badge);
+            const QString own2 = m_app->takeToCut(scene, QStringLiteral("take-002"));
+            QCOMPARE(m_app->sceneCuts(scene)[1].toMap().value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-003"));
+            QCOMPARE(m_app->sceneCuts(scene)[2].toMap().value(QStringLiteral("id")).toString(), own2);
+            m_app->undo();
+            QCOMPARE(m_app->sceneCuts(scene).size(), 2);
+            QCOMPARE(m_app->sceneCuts(scene)[1].toMap().value(QStringLiteral("selectedTake")).toString(), QStringLiteral("take-002"));
+
+            // In a hand-edited sequence the new cut's clip goes right after the old cut's clips.
+            m_app->addClip(scene, QStringLiteral("take-001")); // sequence: 001, 002, 001
+            m_app->project()->endStep();
+            m_app->takeToCut(scene, QStringLiteral("take-003"));
+            QStringList order;
+            for (const auto &c : m_app->sceneClips(scene))
+                order << c.toMap().value(QStringLiteral("take")).toString();
+            QCOMPARE(order, (QStringList{QStringLiteral("take-001"), QStringLiteral("take-002"), QStringLiteral("take-003"), QStringLiteral("take-001")}));
+            m_app->undo();
+            m_app->resetCut(scene);
+            m_app->project()->endStep();
+            QCOMPARE(m_app->sceneClips(scene).size(), 2);
+            m_app->selectTake(scene, QStringLiteral("take-001"));
+        }
 
         // Reordering cuts reorders the scene.
         m_app->moveCut(scene, badge, 0);

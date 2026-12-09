@@ -283,4 +283,29 @@ void OpenRouterProvider::pollVideo(Job *job)
     });
 }
 
+// Balance: a normal key sees only its own spending limit (the account's credits need a
+// management key), so this shows what is left under the key's limit, or its usage if unlimited.
+void OpenRouterProvider::fetchBalance(BalanceCallback done)
+{
+    net::onFinished(getReq(QUrl(kBase + QStringLiteral("/key")), headers(), 30000), this, [done](const net::Response &r) {
+        const auto d = r.json().value(QStringLiteral("data")).toObject();
+        if (!r.ok() || d.isEmpty()) {
+            done({{QStringLiteral("error"), r.errorMessage()}});
+            return;
+        }
+        const double used = d.value(QStringLiteral("usage")).toDouble();
+        const QJsonValue remaining = d.value(QStringLiteral("limit_remaining"));
+        if (remaining.isDouble()) {
+            const double left = remaining.toDouble();
+            done({{QStringLiteral("text"), QStringLiteral("$%1").arg(left, 0, 'f', 2)},
+                  {QStringLiteral("amount"), left},
+                  {QStringLiteral("low"), left < 2.0},
+                  {QStringLiteral("detail"), tr("left under this key's limit; $%1 used").arg(used, 0, 'f', 2)}});
+        } else {
+            done({{QStringLiteral("text"), tr("$%1 used").arg(used, 0, 'f', 2)},
+                  {QStringLiteral("detail"), tr("This key has no limit; OpenRouter shows the account balance only to management keys.")}});
+        }
+    });
+}
+
 } // namespace director

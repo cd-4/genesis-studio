@@ -42,9 +42,9 @@ public:
             if (m_bundle.refs[i].path == path)
                 return i + 1;
         if (m_bundle.refs.size() >= m_max) {
-            m_bundle.warnings << QObject::tr("Reference \"%1\" was left out: the model accepts at most %2 reference image(s).")
-                                     .arg(label)
-                                     .arg(m_max);
+            m_bundle.warnings << (m_max == 0
+                ? QObject::tr("Reference \"%1\" was left out: this model takes no reference images, so it works from the prompt alone.").arg(label)
+                : QObject::tr("Reference \"%1\" was left out: the model accepts at most %2 reference image(s).").arg(label).arg(m_max));
             return 0;
         }
         m_bundle.refs.append({path, role, label});

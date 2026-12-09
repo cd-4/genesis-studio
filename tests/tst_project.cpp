@@ -209,6 +209,48 @@ private slots:
         QVERIFY(QFile::exists(video));
     }
 
+    void takeNumbersOnlyGoUp()
+    {
+        QTemporaryDir tmp;
+        Project p;
+        QVERIFY(p.create(tmp.filePath(QStringLiteral("proj")), QStringLiteral("x")));
+        const QString s = p.addScene(QStringLiteral("S"));
+        // addTake moves the video into the project, so each take gets a fresh file.
+        int files = 0;
+        const auto video = [&] {
+            const QString f = tmp.filePath(QStringLiteral("v%1.mp4").arg(++files));
+            QFile v(f);
+            if (v.open(QIODevice::WriteOnly))
+                v.write("video");
+            return f;
+        };
+        QStringList made;
+        for (int i = 0; i < 3; ++i)
+            made << p.addTake(s, video(), {});
+        p.endStep();
+        QCOMPARE(made, (QStringList{QStringLiteral("take-001"), QStringLiteral("take-002"), QStringLiteral("take-003")}));
+        QVERIFY(p.removeTake(s, QStringLiteral("take-003")));
+        QVERIFY(p.removeTake(s, QStringLiteral("take-002")));
+        p.endStep();
+        // Deleted numbers are not reused.
+        QCOMPARE(p.addTake(s, video(), {}), QStringLiteral("take-004"));
+        p.endStep();
+        QCOMPARE(p.scene(s).value(QStringLiteral("nextTake")).toInt(), 5);
+
+        // An older project without the counter: the highest number ever used still counts,
+        // including deleted takes waiting in the trash.
+        QVERIFY(p.removeTake(s, QStringLiteral("take-004")));
+        p.endStep();
+        auto sc = p.scene(s);
+        sc.remove(QStringLiteral("nextTake"));
+        p.saveScene(sc);
+        p.endStep();
+        Project reopened;
+        QVERIFY(reopened.open(tmp.filePath(QStringLiteral("proj"))));
+        QVERIFY(!reopened.scene(s).contains(QStringLiteral("nextTake")));
+        QCOMPARE(reopened.addTake(s, video(), {}), QStringLiteral("take-005"));
+    }
+
     void changedSignal()
     {
         QTemporaryDir tmp;
