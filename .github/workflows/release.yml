@@ -1,13 +1,11 @@
 name: Release
 
 # Builds installable packages for Linux (AppImage), macOS (.dmg) and Windows (.zip) and
-# publishes them as a GitHub release:
-#   - every push to main: release v<version>-build.<run number> (version from CMakeLists.txt)
-#   - a pushed v* tag: release named after the tag
+# publishes them as a GitHub release. Runs only when started by hand (Actions → Release →
+# Run workflow, or `gh workflow run release.yml`), to save Actions minutes:
+#   - run on a branch: release v<version>-build.<run number> (version from CMakeLists.txt)
+#   - run on a v* tag: release named after the tag
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
